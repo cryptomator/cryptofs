@@ -647,6 +647,31 @@ public class CiphertextWriteGuardTest {
 	}
 
 	@Test
+	@DisplayName("the reported modification time is the file's own while the time on disk is the one it last saw")
+	void testReportsOwnTimeWhileTimeOnDiskUnchanged() throws IOException {
+		var onDisk = Files.getLastModifiedTime(path);
+
+		assertEquals(FileTime.fromMillis(1), inTest.reportedLastModifiedTime(onDisk));
+	}
+
+	@Test
+	@DisplayName("the reported modification time is the one on disk once another process changed it")
+	void testReportsForeignTime() throws IOException {
+		Files.setLastModifiedTime(path, FOREIGN_TIME);
+
+		assertEquals(FOREIGN_TIME, inTest.reportedLastModifiedTime(FOREIGN_TIME));
+	}
+
+	@Test
+	@DisplayName("before the file wrote, the reported modification time is the one on disk")
+	void testReportsTimeOnDiskBeforeWrite() throws IOException {
+		var unwritten = new CiphertextWriteGuard(cryptor, chunkIO, headerHolder, fileSize, lastModified, eventConsumer, currentPath, new AtomicReference<CryptoPath>());
+		var onDisk = Files.getLastModifiedTime(path);
+
+		assertEquals(onDisk, unwritten.reportedLastModifiedTime(onDisk));
+	}
+
+	@Test
 	@DisplayName("a detached file keeps naming its last path, also after a second detach")
 	void testCiphertextPathAfterDetach() {
 		var movedPath = fileSystem.getPath("/moved");

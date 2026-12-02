@@ -64,7 +64,7 @@ public class CiphertextWriteGuard {
 	private boolean savedOnce; // guarded by lock
 	private boolean ownTimeWithheld; // guarded by lock
 	private boolean timeReadAtClose; // guarded by lock
-	private FileTime timeBaseline; // guarded by lock
+	private volatile FileTime timeBaseline; // written under lock, read without it when reporting the modification time
 	private boolean foreignTimeChange; // guarded by lock
 
 	@Inject
@@ -502,6 +502,19 @@ public class CiphertextWriteGuard {
 		} finally {
 			lock.unlock();
 		}
+	}
+
+	/**
+	 * Determines the modification time to report for this open file.
+	 * <p>
+	 * This doesn't take the lock, as attributes are read often and a save holds the lock across its I/O.
+	 *
+	 * @param onDisk The modification time of the ciphertext file, just read
+	 * @return This file's own time, which unsaved writes may have advanced, while the time on disk is the one this file last saw. Otherwise the time on disk, e.g. one set by another process
+	 */
+	FileTime reportedLastModifiedTime(FileTime onDisk) {
+		FileTime baseline = timeBaseline; // null until this file writes, so until then its time is the one on disk
+		return baseline != null && baseline.equals(onDisk) ? FileTime.from(lastModified.get()) : onDisk;
 	}
 
 	private FileTime readTimeOrNull() {

@@ -286,8 +286,12 @@ public class OpenCryptoFile implements Closeable {
 		}
 	}
 
-	public FileTime getLastModifiedTime() {
-		return FileTime.from(lastModified.get());
+	/**
+	 * @param ciphertextLastModifiedTime The modification time of the ciphertext file, just read
+	 * @return The modification time of this open file, or the given one if it was set outside of this file system while the file is open
+	 */
+	public FileTime getLastModifiedTime(FileTime ciphertextLastModifiedTime) {
+		return writeGuard.reportedLastModifiedTime(ciphertextLastModifiedTime);
 	}
 
 	/**

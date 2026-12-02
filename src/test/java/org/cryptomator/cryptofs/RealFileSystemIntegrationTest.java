@@ -191,6 +191,26 @@ public class RealFileSystemIntegrationTest {
 		}
 
 		@Test
+		@DisplayName("Writing back the times read after a foreign change keeps another process's time")
+		public void testWrittenBackTimesKeepForeignTime() throws IOException {
+			Path file = newFile("/timeWrittenBack");
+			Path ciphertext = ciphertextOf(file);
+			var view = Files.getFileAttributeView(file, BasicFileAttributeView.class);
+			FileTime readTime;
+
+			try (var ch = FileChannel.open(file, READ, WRITE)) {
+				ch.write(ByteBuffer.wrap(new byte[]{'x'}), 100);
+				ch.force(true);
+				changeInPlace(ciphertext, FOREIGN_TIME);
+				readTime = view.readAttributes().lastModifiedTime();
+				view.setTimes(readTime, FileTime.from(Instant.now()), null); // like WinFsp, which completes an access time update with the modification time it reads
+			}
+
+			Assertions.assertEquals(FOREIGN_TIME, readTime);
+			Assertions.assertEquals(FOREIGN_TIME, Files.getLastModifiedTime(ciphertext));
+		}
+
+		@Test
 		@DisplayName("Without a foreign change, the time of the write persists")
 		public void testOwnWriteTimePersists() throws IOException, InterruptedException {
 			Path file = newFile("/timeOwnWrite");
