@@ -129,7 +129,7 @@ public class CryptoFileChannelWriteReadIntegrationTest {
 				Thread.sleep(50);
 				t3 = Files.getLastModifiedTime(file).toInstant().truncatedTo(ChronoUnit.MILLIS);
 
-				ch.write(data);
+				ch.write(data.rewind());
 				ch.force(true);
 				Thread.sleep(1000);
 				t4 = Files.getLastModifiedTime(file).toInstant().truncatedTo(ChronoUnit.SECONDS);
