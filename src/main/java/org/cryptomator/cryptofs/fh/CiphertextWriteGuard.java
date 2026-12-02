@@ -64,6 +64,7 @@ public class CiphertextWriteGuard {
 	private boolean savedOnce; // guarded by lock
 	private boolean ownTimeWithheld; // guarded by lock
 	private boolean timeReadAtClose; // guarded by lock
+	private boolean changeAdmitted; // guarded by lock
 	private volatile FileTime timeBaseline; // written under lock, read without it when reporting the modification time
 	private boolean foreignTimeChange; // guarded by lock
 
@@ -153,14 +154,8 @@ public class CiphertextWriteGuard {
 		try {
 			throwIfConflicted();
 			long actual = own.size();
-			if (timeBaseline == null) {
-				Instant timeSinceOpen = lastModified.get(); // every own change is admitted first, so this is still the time taken over at open
-				timeBaseline = readTimeOrNull(); // sampled here, as a foreign touch between open and first write must not suppress that write's own time
-				if (timeBaseline != null) {
-					// a time set outside of this file system since the open becomes this file's own, so that an admitted change that changes nothing doesn't report the older one
-					lastModified.compareAndSet(timeSinceOpen, timeBaseline.toInstant());
-				}
-			}
+			sampleTimeBaseline();
+
 			if (actual == expectedSize) {
 				return false;
 			}
@@ -175,6 +170,20 @@ public class CiphertextWriteGuard {
 		} finally {
 			lock.unlock();
 		}
+	}
+
+	private void sampleTimeBaseline() {
+		if (timeBaseline == null) {
+			Instant cachedLastModified = lastModified.get();
+			FileTime sampled = readTimeOrNull(); // sampled here, as a foreign touch between open and first write must not suppress that write's own time
+			if (sampled != null && !changeAdmitted) {
+				// Every own change is admitted first, so before the first admission the time is still the one taken over at open. A time set outside of this file system since then
+				// becomes this file's own, so that an admitted change is up to date. After a failed sample, an own change may have set the time since.
+				lastModified.compareAndSet(cachedLastModified, sampled.toInstant());
+			}
+			timeBaseline = sampled; // published after the time it may have taken over, so that a reader without the lock never pairs this baseline with the older time
+		}
+		changeAdmitted = true;
 	}
 
 	/**

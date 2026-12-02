@@ -684,6 +684,20 @@ public class CiphertextWriteGuardTest {
 	}
 
 	@Test
+	@DisplayName("an admission after one whose time sample failed keeps the time an edit set in between")
+	void testAdmissionAfterFailedSampleKeepsEditTime() throws IOException {
+		var unwritten = new CiphertextWriteGuard(cryptor, chunkIO, headerHolder, fileSize, lastModified, eventConsumer, currentPath, new AtomicReference<CryptoPath>());
+		currentPath.set(null); // the time can't be read
+		unwritten.beforeWrite(channel);
+		lastModified.set(Instant.ofEpochMilli(2)); // the time of the edit the admission was for
+		currentPath.set(path);
+
+		unwritten.beforeWrite(channel);
+
+		assertEquals(Instant.ofEpochMilli(2), lastModified.get());
+	}
+
+	@Test
 	@DisplayName("a detached file keeps naming its last path, also after a second detach")
 	void testCiphertextPathAfterDetach() {
 		var movedPath = fileSystem.getPath("/moved");
