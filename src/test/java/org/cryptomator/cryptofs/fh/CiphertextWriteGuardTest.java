@@ -99,6 +99,7 @@ public class CiphertextWriteGuardTest {
 		inTest = new CiphertextWriteGuard(cryptor, chunkIO, headerHolder, fileSize, lastModified, eventConsumer, currentPath, new AtomicReference<CryptoPath>());
 		inTest.seedSize(channel.size());
 		inTest.beforeWrite(channel);
+		lastModified.set(Instant.ofEpochMilli(1)); // the time of the edit the admission was for
 		inTest.observe(0, ByteBuffer.wrap(filled(1)));
 		inTest.observe(1, ByteBuffer.wrap(filled(2)));
 	}
@@ -644,6 +645,56 @@ public class CiphertextWriteGuardTest {
 
 		assertEquals(FileTime.fromMillis(1), persistedModifiedTime());
 		assertNull(persistedModifiedTime());
+	}
+
+	@Test
+	@DisplayName("the reported modification time is the file's own while the time on disk is the one it last saw")
+	void testReportsOwnTimeWhileTimeOnDiskUnchanged() throws IOException {
+		var onDisk = Files.getLastModifiedTime(path);
+
+		assertEquals(FileTime.fromMillis(1), inTest.reportedLastModifiedTime(onDisk));
+	}
+
+	@Test
+	@DisplayName("the reported modification time is the one on disk once another process changed it")
+	void testReportsForeignTime() throws IOException {
+		Files.setLastModifiedTime(path, FOREIGN_TIME);
+
+		assertEquals(FOREIGN_TIME, inTest.reportedLastModifiedTime(FOREIGN_TIME));
+	}
+
+	@Test
+	@DisplayName("before the file wrote, the reported modification time is the one on disk")
+	void testReportsTimeOnDiskBeforeWrite() throws IOException {
+		var unwritten = new CiphertextWriteGuard(cryptor, chunkIO, headerHolder, fileSize, lastModified, eventConsumer, currentPath, new AtomicReference<CryptoPath>());
+		var onDisk = Files.getLastModifiedTime(path);
+
+		assertEquals(onDisk, unwritten.reportedLastModifiedTime(onDisk));
+	}
+
+	@Test
+	@DisplayName("an admission that changes nothing reports a time set outside of this file system since the open")
+	void testAdmissionWithoutChangeReportsForeignTime() throws IOException {
+		var unwritten = new CiphertextWriteGuard(cryptor, chunkIO, headerHolder, fileSize, lastModified, eventConsumer, currentPath, new AtomicReference<CryptoPath>());
+		Files.setLastModifiedTime(path, FOREIGN_TIME);
+
+		unwritten.beforeWrite(channel);
+
+		assertEquals(FOREIGN_TIME, unwritten.reportedLastModifiedTime(FOREIGN_TIME));
+	}
+
+	@Test
+	@DisplayName("an admission after one whose time sample failed keeps the time an edit set in between")
+	void testAdmissionAfterFailedSampleKeepsEditTime() throws IOException {
+		var unwritten = new CiphertextWriteGuard(cryptor, chunkIO, headerHolder, fileSize, lastModified, eventConsumer, currentPath, new AtomicReference<CryptoPath>());
+		currentPath.set(null); // the time can't be read
+		unwritten.beforeWrite(channel);
+		lastModified.set(Instant.ofEpochMilli(2)); // the time of the edit the admission was for
+		currentPath.set(path);
+
+		unwritten.beforeWrite(channel);
+
+		assertEquals(Instant.ofEpochMilli(2), lastModified.get());
 	}
 
 	@Test

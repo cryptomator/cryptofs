@@ -684,7 +684,7 @@ public class OpenCryptoFileTest {
 		void testFirstChannelTakesModifiedTimeOfCapturedFile() throws IOException {
 			openFirstChannel();
 
-			Assertions.assertEquals(FIRST_MODIFIED, inTest.getLastModifiedTime());
+			Assertions.assertEquals(FIRST_MODIFIED.toInstant(), lastModified.get());
 		}
 
 		@Test
@@ -700,7 +700,7 @@ public class OpenCryptoFileTest {
 				inTest.newFileChannel(options);
 			}
 
-			Assertions.assertEquals(setDuringOpen, inTest.getLastModifiedTime());
+			Assertions.assertEquals(setDuringOpen.toInstant(), lastModified.get());
 		}
 
 		@Test
@@ -717,7 +717,7 @@ public class OpenCryptoFileTest {
 			}
 
 			verify(chunkIO).registerChannel(candidate, false);
-			Assertions.assertEquals(modifiedByWrite, inTest.getLastModifiedTime());
+			Assertions.assertEquals(modifiedByWrite.toInstant(), lastModified.get());
 		}
 
 		@Test
