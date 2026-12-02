@@ -732,7 +732,7 @@ public class CryptoFileSystemProviderInMemoryIntegrationTest {
 
 				try (var ch = FileChannel.open(file, READ, WRITE)) {
 					ch.write(StandardCharsets.UTF_8.encode("x"), 10);
-					lastSuccess.set(Instant.now());
+					lastSuccess.set(nowBeforeNextTick());
 					overwriteInPlace(ciphertextPath(fs, file), newer);
 					assertThrows(IOException.class, () -> writeUntilEviction(ch, writtenChunks, lastSuccess));
 					assertThrows(IOException.class, ch::close);
@@ -756,9 +756,18 @@ public class CryptoFileSystemProviderInMemoryIntegrationTest {
 					var data = chunk % 2 == 0 ? repeat('y', CHUNK) : new byte[]{'y'};
 					writtenChunks.add(chunk);
 					ch.write(ByteBuffer.wrap(data), chunk * (long) CHUNK);
-					lastSuccess.set(Instant.now());
+					lastSuccess.set(nowBeforeNextTick());
 				}
 			}
+		}
+
+		// returns the current time once the clock has moved past it, so that a later Instant.now() is after it even where the clock only advances every few milliseconds (Windows)
+		private static Instant nowBeforeNextTick() {
+			var now = Instant.now();
+			while (!Instant.now().isAfter(now)) {
+				Thread.onSpinWait();
+			}
+			return now;
 		}
 
 		@Test
