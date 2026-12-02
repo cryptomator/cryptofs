@@ -154,7 +154,12 @@ public class CiphertextWriteGuard {
 			throwIfConflicted();
 			long actual = own.size();
 			if (timeBaseline == null) {
+				Instant timeSinceOpen = lastModified.get(); // every own change is admitted first, so this is still the time taken over at open
 				timeBaseline = readTimeOrNull(); // sampled here, as a foreign touch between open and first write must not suppress that write's own time
+				if (timeBaseline != null) {
+					// a time set outside of this file system since the open becomes this file's own, so that an admitted change that changes nothing doesn't report the older one
+					lastModified.compareAndSet(timeSinceOpen, timeBaseline.toInstant());
+				}
 			}
 			if (actual == expectedSize) {
 				return false;

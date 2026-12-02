@@ -99,6 +99,7 @@ public class CiphertextWriteGuardTest {
 		inTest = new CiphertextWriteGuard(cryptor, chunkIO, headerHolder, fileSize, lastModified, eventConsumer, currentPath, new AtomicReference<CryptoPath>());
 		inTest.seedSize(channel.size());
 		inTest.beforeWrite(channel);
+		lastModified.set(Instant.ofEpochMilli(1)); // the time of the edit the admission was for
 		inTest.observe(0, ByteBuffer.wrap(filled(1)));
 		inTest.observe(1, ByteBuffer.wrap(filled(2)));
 	}
@@ -669,6 +670,17 @@ public class CiphertextWriteGuardTest {
 		var onDisk = Files.getLastModifiedTime(path);
 
 		assertEquals(onDisk, unwritten.reportedLastModifiedTime(onDisk));
+	}
+
+	@Test
+	@DisplayName("an admission that changes nothing reports a time set outside of this file system since the open")
+	void testAdmissionWithoutChangeReportsForeignTime() throws IOException {
+		var unwritten = new CiphertextWriteGuard(cryptor, chunkIO, headerHolder, fileSize, lastModified, eventConsumer, currentPath, new AtomicReference<CryptoPath>());
+		Files.setLastModifiedTime(path, FOREIGN_TIME);
+
+		unwritten.beforeWrite(channel);
+
+		assertEquals(FOREIGN_TIME, unwritten.reportedLastModifiedTime(FOREIGN_TIME));
 	}
 
 	@Test

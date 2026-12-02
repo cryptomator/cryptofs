@@ -211,6 +211,25 @@ public class RealFileSystemIntegrationTest {
 		}
 
 		@Test
+		@DisplayName("Writing back the times read after a foreign change and a truncate that changed nothing keeps another process's time")
+		public void testWrittenBackTimesAfterNoOpTruncateKeepForeignTime() throws IOException {
+			Path file = newFile("/timeNoOpTruncate");
+			Path ciphertext = ciphertextOf(file);
+			var view = Files.getFileAttributeView(file, BasicFileAttributeView.class);
+			FileTime readTime;
+
+			try (var ch = FileChannel.open(file, READ, WRITE)) {
+				changeInPlace(ciphertext, FOREIGN_TIME);
+				ch.truncate(ch.size()); // admitted like a change, but changes nothing
+				readTime = view.readAttributes().lastModifiedTime();
+				view.setTimes(readTime, FileTime.from(Instant.now()), null);
+			}
+
+			Assertions.assertEquals(FOREIGN_TIME, readTime);
+			Assertions.assertEquals(FOREIGN_TIME, Files.getLastModifiedTime(ciphertext));
+		}
+
+		@Test
 		@DisplayName("Without a foreign change, the time of the write persists")
 		public void testOwnWriteTimePersists() throws IOException, InterruptedException {
 			Path file = newFile("/timeOwnWrite");
