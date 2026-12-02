@@ -38,7 +38,7 @@ sealed class CryptoBasicFileAttributes implements BasicFileAttributes
 			case DIRECTORY -> delegate.size();
 			case SYMLINK, FILE -> getPlaintextFileSize(ciphertextPath, delegate.size(), openCryptoFile, cryptor);
 		};
-		this.lastModifiedTime =  openCryptoFile.map(OpenCryptoFile::getLastModifiedTime).orElseGet(delegate::lastModifiedTime);
+		this.lastModifiedTime = openCryptoFile.map(openFile -> openFile.getLastModifiedTime(delegate.lastModifiedTime())).orElseGet(delegate::lastModifiedTime);
 		this.lastAccessTime = openCryptoFile.map(openFile -> FileTime.from(Instant.now())).orElseGet(delegate::lastAccessTime);
 		this.creationTime = delegate.creationTime();
 		this.fileKey = delegate.fileKey();

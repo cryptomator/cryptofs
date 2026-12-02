@@ -7,6 +7,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 The changelog starts with version 2.10.0.
 Changes to prior versions can be found on the [GitHub release page](https://github.com/cryptomator/cryptofs/releases).
 
+## [2.13.0](https://github.com/cryptomator/cryptofs/releases/tag/2.13.0) - 2026-12-02
+
+### Added
+* `FileWriteConflictEvent`, emitted once when a write or save through an open file is refused, because its ciphertext changed outside of this file system while the file was open ([#381](https://github.com/cryptomator/cryptofs/issues/381), [#385](https://github.com/cryptomator/cryptofs/pull/385))
+
+### Changed
+* `DecryptionFailedEvent` for an undecryptable chunk is now delivered on its own thread and always names the file ([#385](https://github.com/cryptomator/cryptofs/pull/385))
+
+### Fixed
+* Fixed an open file putting data it buffered before a sync client or another device changed its ciphertext in place over the new version, which could also leave chunks undecryptable: the write, force, close or truncate that finds the change now fails with an I/O error, and the open file saves nothing more until it is reopened ([#381](https://github.com/cryptomator/cryptofs/issues/381), [#385](https://github.com/cryptomator/cryptofs/pull/385))
+* Fixed a write past the end of a file that was shortened outside of this file system while it was open encrypting leftover bytes of another file into it. Such a write now fails as a conflict ([#382](https://github.com/cryptomator/cryptofs/issues/382), [#385](https://github.com/cryptomator/cryptofs/pull/385))
+* Fixed a read past the end of a file that was shortened outside of this file system while it was open hanging or throwing `IllegalArgumentException`. It now ends at the new end of the file ([#382](https://github.com/cryptomator/cryptofs/issues/382), [#385](https://github.com/cryptomator/cryptofs/pull/385))
+* Fixed closing a channel setting the last-modified time of a file that was changed in place outside of this file system back to an older time ([#383](https://github.com/cryptomator/cryptofs/issues/383), [#385](https://github.com/cryptomator/cryptofs/pull/385))
+* Fixed the attributes of an open file reporting its own last-modified time after another process changed the one of its ciphertext, so that writing the times back, like WinFsp does when only the access time is set, replaced the other process's time ([#388](https://github.com/cryptomator/cryptofs/issues/388), [#389](https://github.com/cryptomator/cryptofs/pull/389))
+* Fixed copying a file to another vault hanging when the source got shorter during the copy. The copy now fails with an I/O error ([#384](https://github.com/cryptomator/cryptofs/issues/384), [#385](https://github.com/cryptomator/cryptofs/pull/385))
+* Fixed `transferFrom` and `transferTo` of a file channel hanging when the other channel is non-blocking and has no bytes ready or no room left. They now return the number of bytes transferred so far ([#385](https://github.com/cryptomator/cryptofs/pull/385))
+* Fixed `transferFrom` of a file channel taking up to 4 KiB more from the source channel than it wrote to the file ([#385](https://github.com/cryptomator/cryptofs/pull/385))
+
+
 ## [2.12.1](https://github.com/cryptomator/cryptofs/releases/tag/2.12.1) - 2026-11-23
 
 ### Fixed
