@@ -17,6 +17,10 @@ No changes yet.
 ### Added
 * `FileWriteConflictEvent`, emitted once when a write or save through an open file is refused, because its ciphertext changed outside of this file system while the file was open ([#381](https://github.com/cryptomator/cryptofs/issues/381), [#385](https://github.com/cryptomator/cryptofs/pull/385))
 
+### Added
+* Property `vaultId` in `CryptoFileSystemProperties` to set the vault id during vault initialization ([#358](https://github.com/cryptomator/cryptofs/pull/358))
+* Getter `UnverifiedVaultConfig::allegedVaultId` to get the vault id of an unverified vault config ([#358](https://github.com/cryptomator/cryptofs/pull/358))
+
 ### Changed
 * `DecryptionFailedEvent` for an undecryptable chunk is now delivered on its own thread and always names the file ([#385](https://github.com/cryptomator/cryptofs/pull/385))
 
