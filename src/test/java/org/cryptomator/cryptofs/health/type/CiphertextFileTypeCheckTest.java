@@ -2,10 +2,17 @@ package org.cryptomator.cryptofs.health.type;
 
 import com.google.common.jimfs.Configuration;
 import com.google.common.jimfs.Jimfs;
+import org.cryptomator.cryptofs.VaultConfig;
+import org.cryptomator.cryptofs.health.api.CheckFailed;
+import org.cryptomator.cryptofs.health.api.CommonDetailKeys;
 import org.cryptomator.cryptofs.health.api.DiagnosticResult;
+import org.cryptomator.cryptolib.api.Cryptor;
+import org.cryptomator.cryptolib.api.Masterkey;
+import org.hamcrest.CoreMatchers;
 import org.hamcrest.MatcherAssert;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -20,6 +27,7 @@ import org.mockito.Mockito;
 import java.io.IOException;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
@@ -219,5 +227,39 @@ public class CiphertextFileTypeCheckTest {
 		}
 
 
+	}
+
+	@Nested
+	@DisplayName("check()")
+	public class Check {
+
+		@Test
+		@DisplayName("missing data dir produces CheckFailed with NoSuchFileException and data dir path")
+		public void testMissingDataDirProducesCheckFailed() {
+			var vaultPath = fs.getPath("/missingVault");
+			Consumer<DiagnosticResult> collector = Mockito.mock(Consumer.class);
+
+			new CiphertextFileTypeCheck().check(vaultPath, Mockito.mock(VaultConfig.class), Mockito.mock(Masterkey.class), Mockito.mock(Cryptor.class), collector);
+
+			ArgumentCaptor<DiagnosticResult> resultCaptor = ArgumentCaptor.forClass(DiagnosticResult.class);
+			Mockito.verify(collector).accept(resultCaptor.capture());
+			var failed = (CheckFailed) resultCaptor.getValue();
+			MatcherAssert.assertThat(failed.getCause().orElseThrow(), Matchers.instanceOf(NoSuchFileException.class));
+			MatcherAssert.assertThat(failed.getEncryptedPath().orElseThrow(), CoreMatchers.is(vaultPath.resolve("d")));
+			MatcherAssert.assertThat(failed.details(), Matchers.hasEntry(CommonDetailKeys.ENCRYPTED_PATH, vaultPath.resolve("d").toString()));
+		}
+
+		@Test
+		@DisplayName("visitFileFailed rethrows the exception and records the path")
+		public void testVisitFileFailedRecordsPath() {
+			var visitor = new CiphertextFileTypeCheck.DirVisitor(Mockito.mock(Consumer.class));
+			var file = dataRoot.resolve("AA");
+			var exception = new IOException("simulated");
+
+			var thrown = Assertions.assertThrows(IOException.class, () -> visitor.visitFileFailed(file, exception));
+
+			MatcherAssert.assertThat(thrown, Matchers.sameInstance(exception));
+			MatcherAssert.assertThat(visitor.failedPath, CoreMatchers.is(file));
+		}
 	}
 }
