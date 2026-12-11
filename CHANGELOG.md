@@ -9,7 +9,8 @@ Changes to prior versions can be found on the [GitHub release page](https://gith
 
 ## [Unreleased](https://github.com/cryptomator/cryptofs/compare/2.13.0...HEAD)
 
-No changes yet.
+### Added
+* `CheckFailed` now optionally carries the cause and the ciphertext path of a failed health check (`getCause()`, `getEncryptedPath()`, and the `ENCRYPTED_PATH` entry of `details()`), set by `DirIdCheck`, `ShortenedNamesCheck` and `CiphertextFileTypeCheck` when reading the data directory fails
 
 
 ## [2.13.0](https://github.com/cryptomator/cryptofs/releases/tag/2.13.0) - 2026-12-02

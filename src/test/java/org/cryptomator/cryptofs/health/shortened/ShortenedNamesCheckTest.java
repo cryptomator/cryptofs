@@ -2,10 +2,17 @@ package org.cryptomator.cryptofs.health.shortened;
 
 import com.google.common.jimfs.Configuration;
 import com.google.common.jimfs.Jimfs;
+import org.cryptomator.cryptofs.VaultConfig;
+import org.cryptomator.cryptofs.health.api.CheckFailed;
+import org.cryptomator.cryptofs.health.api.CommonDetailKeys;
 import org.cryptomator.cryptofs.health.api.DiagnosticResult;
+import org.cryptomator.cryptolib.api.Cryptor;
+import org.cryptomator.cryptolib.api.Masterkey;
+import org.hamcrest.CoreMatchers;
 import org.hamcrest.MatcherAssert;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -15,10 +22,15 @@ import org.mockito.Mockito;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributeView;
+import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -167,5 +179,98 @@ public class ShortenedNamesCheckTest {
 			MatcherAssert.assertThat(resultCaptor.getValue(), Matchers.instanceOf(TrailingBytesInNameFile.class));
 		}
 
+	}
+
+	@Nested
+	@DisplayName("check()")
+	public class Check {
+
+		private List<DiagnosticResult> runCheck(Path pathToVault) {
+			Consumer<DiagnosticResult> collector = Mockito.mock(Consumer.class);
+			new ShortenedNamesCheck().check(pathToVault, Mockito.mock(VaultConfig.class), Mockito.mock(Masterkey.class), Mockito.mock(Cryptor.class), collector);
+			ArgumentCaptor<DiagnosticResult> resultCaptor = ArgumentCaptor.forClass(DiagnosticResult.class);
+			Mockito.verify(collector, Mockito.atLeast(0)).accept(resultCaptor.capture());
+			return resultCaptor.getAllValues();
+		}
+
+		private void assertCheckFailed(List<DiagnosticResult> results, Throwable expectedCause, Path expectedPath) {
+			MatcherAssert.assertThat(results, Matchers.hasSize(1));
+			var failed = (CheckFailed) results.get(0);
+			MatcherAssert.assertThat(failed.getCause().orElseThrow(), Matchers.sameInstance(expectedCause));
+			MatcherAssert.assertThat(failed.getEncryptedPath().orElseThrow(), CoreMatchers.is(expectedPath));
+			MatcherAssert.assertThat(failed.details(), Matchers.hasEntry(CommonDetailKeys.ENCRYPTED_PATH, expectedPath.toString()));
+			MatcherAssert.assertThat(failed.toString(), CoreMatchers.is("Check failed: Traversal of data dir failed. See log for details."));
+		}
+
+		@Test
+		@DisplayName("failing read of name.c9s produces CheckFailed with cause and encrypted path")
+		public void testReadFailureProducesCheckFailedWithCauseAndPath() throws IOException {
+			var dir = dataRoot.resolve("AA/zzzz/shortName.c9s");
+			var nameFile = dir.resolve("name.c9s");
+			Files.createDirectories(dir);
+			Files.writeString(nameFile, "VGhpc0lzQVRlc3Q.c9r");
+			var simulated = new IOException("simulated");
+			List<DiagnosticResult> results;
+			try (var files = Mockito.mockStatic(Files.class, Mockito.CALLS_REAL_METHODS)) {
+				files.when(() -> Files.readString(nameFile)).thenThrow(simulated);
+				results = runCheck(fs.getPath("/"));
+			}
+
+			assertCheckFailed(results, simulated, nameFile);
+		}
+
+		@Test
+		@DisplayName("failing attribute read of name.c9s produces CheckFailed with cause and encrypted path")
+		public void testAttributeFailureProducesCheckFailedWithCauseAndPath() throws IOException {
+			var dir = dataRoot.resolve("AA/zzzz/shortName.c9s");
+			var nameFile = dir.resolve("name.c9s");
+			Files.createDirectories(dir);
+			var simulated = new AccessDeniedException("simulated");
+			var view = Mockito.mock(BasicFileAttributeView.class);
+			Mockito.when(view.readAttributes()).thenThrow(simulated);
+			List<DiagnosticResult> results;
+			try (var files = Mockito.mockStatic(Files.class, Mockito.CALLS_REAL_METHODS)) {
+				files.when(() -> Files.getFileAttributeView(nameFile, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)).thenReturn(view);
+				results = runCheck(fs.getPath("/"));
+			}
+
+			assertCheckFailed(results, simulated, nameFile);
+		}
+
+		@Test
+		@DisplayName("missing name.c9s still produces MissingLongName and no CheckFailed")
+		public void testMissingNameFileProducesMissingLongName() throws IOException {
+			Files.createDirectories(dataRoot.resolve("AA/zzzz/shortName.c9s"));
+
+			var results = runCheck(fs.getPath("/"));
+
+			MatcherAssert.assertThat(results, Matchers.contains(Matchers.instanceOf(MissingLongName.class)));
+		}
+
+		@Test
+		@DisplayName("missing data dir produces CheckFailed with NoSuchFileException and data dir path")
+		public void testMissingDataDirProducesCheckFailed() {
+			var vaultPath = fs.getPath("/missingVault");
+
+			var results = runCheck(vaultPath);
+
+			MatcherAssert.assertThat(results, Matchers.hasSize(1));
+			var failed = (CheckFailed) results.get(0);
+			MatcherAssert.assertThat(failed.getCause().orElseThrow(), Matchers.instanceOf(NoSuchFileException.class));
+			MatcherAssert.assertThat(failed.getEncryptedPath().orElseThrow(), CoreMatchers.is(vaultPath.resolve("d")));
+		}
+
+		@Test
+		@DisplayName("visitFileFailed rethrows the exception and records the path")
+		public void testVisitFileFailedRecordsPath() {
+			var visitor = new ShortenedNamesCheck.DirVisitor(Mockito.mock(Consumer.class));
+			var file = dataRoot.resolve("AA");
+			var exception = new IOException("simulated");
+
+			var thrown = Assertions.assertThrows(IOException.class, () -> visitor.visitFileFailed(file, exception));
+
+			MatcherAssert.assertThat(thrown, Matchers.sameInstance(exception));
+			MatcherAssert.assertThat(visitor.failedPath, CoreMatchers.is(file));
+		}
 	}
 }

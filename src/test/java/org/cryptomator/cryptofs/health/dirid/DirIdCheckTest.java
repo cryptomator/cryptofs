@@ -2,14 +2,19 @@ package org.cryptomator.cryptofs.health.dirid;
 
 import com.google.common.jimfs.Configuration;
 import com.google.common.jimfs.Jimfs;
+import org.cryptomator.cryptofs.VaultConfig;
 import org.cryptomator.cryptofs.common.CustomMatchers;
+import org.cryptomator.cryptofs.health.api.CheckFailed;
+import org.cryptomator.cryptofs.health.api.CommonDetailKeys;
 import org.cryptomator.cryptofs.health.api.DiagnosticResult;
 import org.cryptomator.cryptolib.api.Cryptor;
 import org.cryptomator.cryptolib.api.FileNameCryptor;
+import org.cryptomator.cryptolib.api.Masterkey;
 import org.hamcrest.CoreMatchers;
 import org.hamcrest.MatcherAssert;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -22,8 +27,10 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -145,6 +152,75 @@ public class DirIdCheckTest {
 			MatcherAssert.assertThat(resultCaptor.getAllValues(), Matchers.hasItem(CustomMatchers.matching(EmptyDirFile.class, expectedEmptyFile, "Empty dir file: /d/BB/bbbb/baz=.c9r/dir.c9r")));
 		}
 
+	}
+
+	@Nested
+	@DisplayName("check()")
+	public class Check {
+
+		private List<DiagnosticResult> runCheck(Path pathToVault) {
+			Consumer<DiagnosticResult> collector = Mockito.mock(Consumer.class);
+			new DirIdCheck().check(pathToVault, Mockito.mock(VaultConfig.class), Mockito.mock(Masterkey.class), cryptor, collector);
+			ArgumentCaptor<DiagnosticResult> resultCaptor = ArgumentCaptor.forClass(DiagnosticResult.class);
+			Mockito.verify(collector, Mockito.atLeast(0)).accept(resultCaptor.capture());
+			return resultCaptor.getAllValues();
+		}
+
+		@Test
+		@DisplayName("failing read of dir.c9r produces CheckFailed with cause and encrypted path")
+		public void testReadFailureProducesCheckFailedWithCauseAndPath() {
+			var dirFile = fs.getPath("/d/AA/aaaa/foo=.c9r/dir.c9r");
+			var simulated = new IOException("simulated");
+			List<DiagnosticResult> results;
+			try (var files = Mockito.mockStatic(Files.class, Mockito.CALLS_REAL_METHODS)) {
+				files.when(() -> Files.readAllBytes(dirFile)).thenThrow(simulated);
+				results = runCheck(fs.getPath("/"));
+			}
+
+			var failed = results.stream().filter(CheckFailed.class::isInstance).map(CheckFailed.class::cast).toList();
+			MatcherAssert.assertThat(failed, Matchers.hasSize(1));
+			MatcherAssert.assertThat(failed.get(0).getCause().orElseThrow(), Matchers.sameInstance(simulated));
+			MatcherAssert.assertThat(failed.get(0).getEncryptedPath().orElseThrow(), CoreMatchers.is(dirFile));
+			MatcherAssert.assertThat(failed.get(0).details(), Matchers.hasEntry(CommonDetailKeys.ENCRYPTED_PATH, dirFile.toString()));
+			MatcherAssert.assertThat(failed.get(0).toString(), CoreMatchers.is("Check failed: Traversal of data dir failed. See log for details."));
+			MatcherAssert.assertThat(results.stream().noneMatch(r -> r instanceof HealthyDir || r instanceof MissingContentDir || r instanceof OrphanContentDir), CoreMatchers.is(true));
+		}
+
+		@Test
+		@DisplayName("missing data dir produces CheckFailed with NoSuchFileException and data dir path")
+		public void testMissingDataDirProducesCheckFailed() {
+			var vaultPath = fs.getPath("/missingVault");
+
+			var results = runCheck(vaultPath);
+
+			MatcherAssert.assertThat(results, Matchers.hasSize(1));
+			var failed = (CheckFailed) results.get(0);
+			MatcherAssert.assertThat(failed.getCause().orElseThrow(), Matchers.instanceOf(NoSuchFileException.class));
+			MatcherAssert.assertThat(failed.getEncryptedPath().orElseThrow(), CoreMatchers.is(vaultPath.resolve("d")));
+		}
+
+		@Test
+		@DisplayName("no CheckFailed if all reads succeed")
+		public void testNoCheckFailedWithoutReadFailure() {
+			Mockito.when(fileNameCryptor.hashDirectoryId("")).thenReturn("ZZzzzz");
+			var results = runCheck(fs.getPath("/"));
+
+			MatcherAssert.assertThat(results, Matchers.not(Matchers.hasItem(Matchers.instanceOf(CheckFailed.class))));
+		}
+
+		@Test
+		@DisplayName("visitFileFailed rethrows the exception and records the path")
+		public void testVisitFileFailedRecordsPath() {
+			var resultsCollector = Mockito.mock(Consumer.class);
+			var visitor = new DirIdCheck.DirVisitor(dataRoot, resultsCollector);
+			var file = dataRoot.resolve("AA");
+			var exception = new IOException("simulated");
+
+			var thrown = Assertions.assertThrows(IOException.class, () -> visitor.visitFileFailed(file, exception));
+
+			MatcherAssert.assertThat(thrown, Matchers.sameInstance(exception));
+			MatcherAssert.assertThat(visitor.failedPath, CoreMatchers.is(file));
+		}
 	}
 
 	private static void initDirStructure(Path root, String line) throws UncheckedIOException {

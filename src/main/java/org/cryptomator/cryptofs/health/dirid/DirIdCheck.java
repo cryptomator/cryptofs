@@ -46,7 +46,7 @@ public class DirIdCheck implements HealthCheck {
 			Files.walkFileTree(dataDirPath, Set.of(), MAX_TRAVERSAL_DEPTH, dirVisitor);
 		} catch (IOException e) {
 			LOG.error("Traversal of data dir failed.", e);
-			resultCollector.accept(new CheckFailed("Traversal of data dir failed. See log for details."));
+			resultCollector.accept(new CheckFailed("Traversal of data dir failed. See log for details.", e, dirVisitor.failedPath));
 			return;
 		}
 
@@ -86,6 +86,8 @@ public class DirIdCheck implements HealthCheck {
 
 		private final Path dataDirPath;
 		private final Consumer<DiagnosticResult> resultCollector;
+		Path failedPath; // ciphertext path of the I/O operation that aborted the walk, set only right before an IOException propagates
+
 		public final Map<String, Path> dirIds = new HashMap<>(); // contents of all found dir.c9r files
 		public final Set<Path> secondLevelDirs = new HashSet<>(); // all d/2/30 dirs
 		public final Set<Path> c9rDirsWithDirId = new HashSet<>(); // all d/2/30/abcd=.c9r dirs containing a dirId file
@@ -123,7 +125,13 @@ public class DirIdCheck implements HealthCheck {
 				LOG.debug("Encountered empty dir.c9r file at {}.", dirFile);
 				resultCollector.accept(new EmptyDirFile(dirFile));
 			} else {
-				byte[] bytes = Files.readAllBytes(dirFile);
+				byte[] bytes;
+				try {
+					bytes = Files.readAllBytes(dirFile);
+				} catch (IOException e) {
+					failedPath = dirFile;
+					throw e;
+				}
 				String dirId = new String(bytes, StandardCharsets.UTF_8);
 				if (dirIds.containsKey(dirId)) {
 					var otherFile = dirIds.get(dirId);
@@ -135,6 +143,12 @@ public class DirIdCheck implements HealthCheck {
 				}
 			}
 			return FileVisitResult.SKIP_SIBLINGS;
+		}
+
+		@Override
+		public FileVisitResult visitFileFailed(Path file, IOException exc) throws IOException {
+			failedPath = file;
+			throw exc;
 		}
 
 		@Override

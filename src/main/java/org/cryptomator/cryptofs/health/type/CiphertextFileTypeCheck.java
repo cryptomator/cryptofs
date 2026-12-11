@@ -49,7 +49,7 @@ public class CiphertextFileTypeCheck implements HealthCheck {
 			Files.walkFileTree(dataDirPath, Set.of(), MAX_TRAVERSAL_DEPTH, dirVisitor);
 		} catch (IOException e) {
 			LOG.error("Traversal of data dir failed.", e);
-			resultCollector.accept(new CheckFailed("Traversal of data dir failed. See log for details."));
+			resultCollector.accept(new CheckFailed("Traversal of data dir failed. See log for details.", e, dirVisitor.failedPath));
 		}
 	}
 
@@ -57,9 +57,17 @@ public class CiphertextFileTypeCheck implements HealthCheck {
 	static class DirVisitor extends SimpleFileVisitor<Path> {
 
 		private final Consumer<DiagnosticResult> resultCollector;
+		Path failedPath; // ciphertext path of the I/O operation that aborted the walk, set only right before an IOException propagates
+
 
 		public DirVisitor(Consumer<DiagnosticResult> resultCollector) {
 			this.resultCollector = resultCollector;
+		}
+
+		@Override
+		public FileVisitResult visitFileFailed(Path file, IOException exc) throws IOException {
+			failedPath = file;
+			throw exc;
 		}
 
 		@Override
