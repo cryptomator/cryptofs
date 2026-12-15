@@ -178,6 +178,66 @@ public class CryptoFileSystemProviderIntegrationTest {
 	}
 
 	@Nested
+	public class RelativeSymlinks {
+
+		private CryptoFileSystem newFileSystem(Path vaultDir) throws IOException, MasterkeyLoadingFailedException {
+			MasterkeyLoader keyLoader = Mockito.mock(MasterkeyLoader.class);
+			Mockito.when(keyLoader.loadKey(Mockito.any())).thenAnswer(ignored -> new Masterkey(new byte[64]));
+			CryptoFileSystemProperties properties = cryptoFileSystemProperties() //
+					.withFlags() //
+					.withMasterkeyFilename("masterkey.cryptomator") //
+					.withKeyLoader(keyLoader) //
+					.build();
+			CryptoFileSystemProvider.initialize(vaultDir, properties, URI.create("test:key"));
+			return CryptoFileSystemProvider.newFileSystem(vaultDir, properties);
+		}
+
+		@DisplayName("expect relative link targets to be resolved relative to the directory of the link")
+		@Test
+		public void testRelativeTargetsResolveFromLinkDirectory(@TempDir Path tmpDir) throws IOException, MasterkeyLoadingFailedException {
+			try (CryptoFileSystem fs = newFileSystem(tmpDir)) {
+				Path project = fs.getPath("/shared/project");
+				Files.createDirectories(project.resolve("docs"));
+				Files.createDirectories(fs.getPath("/shared/other"));
+				Files.writeString(project.resolve("docs/report"), "report");
+				Files.writeString(project.resolve("single"), "single");
+				Files.writeString(fs.getPath("/shared/other/file"), "other");
+				Path multiComponentLink = project.resolve("link");
+				Path singleComponentLink = project.resolve("link1");
+				Path parentLink = project.resolve("link2");
+				Path currentDirLink = project.resolve("link3");
+				Files.createSymbolicLink(multiComponentLink, fs.getPath("docs/report"));
+				Files.createSymbolicLink(singleComponentLink, fs.getPath("single"));
+				Files.createSymbolicLink(parentLink, fs.getPath("../other/file"));
+				Files.createSymbolicLink(currentDirLink, fs.getPath("./single"));
+
+				assertEquals("report", Files.readString(multiComponentLink));
+				assertEquals("single", Files.readString(singleComponentLink));
+				assertEquals("other", Files.readString(parentLink));
+				assertEquals("single", Files.readString(currentDirLink));
+			}
+		}
+
+		@DisplayName("expect writing through a relative link to change the target and not to create a file in the vault root")
+		@Test
+		public void testWriteThroughRelativeLink(@TempDir Path tmpDir) throws IOException, MasterkeyLoadingFailedException {
+			try (CryptoFileSystem fs = newFileSystem(tmpDir)) {
+				Path project = fs.getPath("/shared/project");
+				Files.createDirectories(project.resolve("docs"));
+				Files.writeString(project.resolve("docs/report"), "old");
+				Path link = project.resolve("link");
+				Files.createSymbolicLink(link, fs.getPath("docs/report"));
+
+				Files.writeString(link, "new");
+
+				assertEquals("new", Files.readString(project.resolve("docs/report")));
+				assertTrue(Files.notExists(fs.getPath("/report")));
+			}
+		}
+
+	}
+
+	@Nested
 	@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 	@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 	public class InMemoryOrdered {

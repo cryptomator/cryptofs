@@ -123,7 +123,9 @@ public class SymlinksTest {
 		Mockito.when(openCryptoFiles.readCiphertextFile(Mockito.eq(cleartextPath1), Mockito.eq(ciphertextSymlinkPath1), Mockito.any(), Mockito.anyInt())).thenReturn(StandardCharsets.UTF_8.encode("file2"));
 		Mockito.when(openCryptoFiles.readCiphertextFile(Mockito.eq(cleartextPath2), Mockito.eq(ciphertextSymlinkPath2), Mockito.any(), Mockito.anyInt())).thenReturn(StandardCharsets.UTF_8.encode("file3"));
 		Mockito.when(cleartextFs.getPath("file2")).thenReturn(cleartextPath2);
+		Mockito.when(cleartextPath2.isAbsolute()).thenReturn(true);
 		Mockito.when(cleartextFs.getPath("file3")).thenReturn(cleartextPath3);
+		Mockito.when(cleartextPath3.isAbsolute()).thenReturn(true);
 
 		CryptoPath resolved = inTest.resolveRecursively(cleartextPath1);
 
@@ -143,6 +145,7 @@ public class SymlinksTest {
 		Mockito.when(cryptoPathMapper.getCiphertextFileType(cleartextPath2)).thenThrow(new NoSuchFileException("cleartextPath2"));
 		Mockito.when(openCryptoFiles.readCiphertextFile(Mockito.eq(cleartextPath1), Mockito.eq(ciphertextSymlinkPath1), Mockito.any(), Mockito.anyInt())).thenReturn(StandardCharsets.UTF_8.encode("file2"));
 		Mockito.when(cleartextFs.getPath("file2")).thenReturn(cleartextPath2);
+		Mockito.when(cleartextPath2.isAbsolute()).thenReturn(true);
 
 		CryptoPath resolved = inTest.resolveRecursively(cleartextPath1);
 
@@ -171,8 +174,11 @@ public class SymlinksTest {
 		Mockito.when(openCryptoFiles.readCiphertextFile(Mockito.eq(cleartextPath2), Mockito.eq(ciphertextSymlinkPath2), Mockito.any(), Mockito.anyInt())).thenReturn(StandardCharsets.UTF_8.encode("file3"));
 		Mockito.when(openCryptoFiles.readCiphertextFile(Mockito.eq(cleartextPath3), Mockito.eq(ciphertextSymlinkPath3), Mockito.any(), Mockito.anyInt())).thenReturn(StandardCharsets.UTF_8.encode("file1"));
 		Mockito.when(cleartextFs.getPath("file2")).thenReturn(cleartextPath2);
+		Mockito.when(cleartextPath2.isAbsolute()).thenReturn(true);
 		Mockito.when(cleartextFs.getPath("file3")).thenReturn(cleartextPath3);
+		Mockito.when(cleartextPath3.isAbsolute()).thenReturn(true);
 		Mockito.when(cleartextFs.getPath("file1")).thenReturn(cleartextPath1);
+		Mockito.when(cleartextPath1.isAbsolute()).thenReturn(true);
 
 		Assertions.assertThrows(FileSystemLoopException.class, () -> {
 			inTest.resolveRecursively(cleartextPath1);
