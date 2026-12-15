@@ -21,14 +21,19 @@ import java.nio.file.FileSystem;
 import java.nio.file.Path;
 import java.nio.file.spi.FileSystemProvider;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -135,6 +140,45 @@ public class DirectoryStreamFactoryTest {
 				Assertions.assertInstanceOf(ClosedFileSystemException.class, e.getCause());
 			}
 		});
+	}
+
+	@SuppressWarnings("unchecked")
+	@Test
+	public void testCloseToleratesDirectoryStreamClosedByAnotherThread() throws Exception {
+		CryptoPath path = mock(CryptoPath.class);
+		Filter<? super Path> filter = mock(Filter.class);
+		Path dirPath = mock(Path.class, "dirAbc");
+		when(dirPath.getFileSystem()).thenReturn(fileSystem);
+		when(cryptoPathMapper.getCiphertextDir(path)).thenReturn(new CiphertextDirectory("dirIdAbc", dirPath));
+		when(provider.newDirectoryStream(same(dirPath), any())).then(_ -> mock(DirectoryStream.class));
+		var streams = new ArrayList<CryptoDirectoryStream>();
+		var onCloseCallbacks = new ArrayList<Consumer<CryptoDirectoryStream>>();
+		when(directoryStreamFactory.create(any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+			var stream = mock(CryptoDirectoryStream.class);
+			var component = mock(DirectoryStreamComponent.class);
+			doReturn(stream).when(component).directoryStream();
+			streams.add(stream);
+			onCloseCallbacks.add(invocation.getArgument(4));
+			return component;
+		});
+		inTest.newDirectoryStream(path, filter);
+		inTest.newDirectoryStream(path, filter);
+		// while close() closes the first stream, another thread closes the other stream, which unregisters itself via its onClose callback
+		var otherStreamClosed = new AtomicBoolean();
+		for (var stream : streams) {
+			doAnswer(invocation -> {
+				if (otherStreamClosed.compareAndSet(false, true)) {
+					int other = invocation.getMock() == streams.get(0) ? 1 : 0;
+					var otherThread = new Thread(() -> onCloseCallbacks.get(other).accept(streams.get(other)));
+					otherThread.start();
+					otherThread.join();
+				}
+				return null;
+			}).when(stream).close();
+		}
+
+		Assertions.assertDoesNotThrow(inTest::close);
+		Assertions.assertTrue(otherStreamClosed.get());
 	}
 
 	@DisplayName("CiphertextDirStream only contains files with names at least 26 chars long and ending with .c9r, .c9s or .c9u")
