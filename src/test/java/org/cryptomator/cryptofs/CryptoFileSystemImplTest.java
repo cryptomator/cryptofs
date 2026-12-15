@@ -1128,6 +1128,36 @@ public class CryptoFileSystemImplTest {
 			}
 
 			@Test
+			public void moveDirectoryReplaceExistingFileWithTargetInUse() throws IOException {
+				when(cryptoPathMapper.getCiphertextFileType(cleartextSource)).thenReturn(CiphertextFileType.DIRECTORY);
+				var inTestSpy = spy(inTest);
+				doThrow(FileAlreadyInUseException.class).when(inTestSpy).checkUsage(cleartextDestination, ciphertextDestination);
+
+				Assertions.assertThrows(FileAlreadyInUseException.class, () -> inTestSpy.move(cleartextSource, cleartextDestination, StandardCopyOption.REPLACE_EXISTING));
+
+				verify(physicalFsProv, never()).deleteIfExists(any());
+				verify(physicalFsProv, never()).move(any(), any(), any());
+				verify(openCryptoFiles, never()).delete(any());
+			}
+
+			@Test
+			public void moveDirectoryReplaceExistingFileDetachesOpenFile() throws IOException {
+				when(cryptoPathMapper.getCiphertextFileType(cleartextSource)).thenReturn(CiphertextFileType.DIRECTORY);
+				when(physicalFsProv.newDirectoryStream(same(ciphertextDestinationDir), any())).thenThrow(NoSuchFileException.class);
+				BasicFileAttributes fileAttr = mock(BasicFileAttributes.class);
+				when(physicalFsProv.readAttributes(same(ciphertextDestinationFile), same(BasicFileAttributes.class), any())).thenReturn(fileAttr);
+				when(fileAttr.isDirectory()).thenReturn(false);
+				var inTestSpy = spy(inTest);
+				doNothing().when(inTestSpy).checkUsage(cleartextDestination, ciphertextDestination);
+
+				inTestSpy.move(cleartextSource, cleartextDestination, StandardCopyOption.REPLACE_EXISTING);
+
+				verify(inTestSpy).checkUsage(cleartextDestination, ciphertextDestination);
+				verify(openCryptoFiles).delete(ciphertextDestinationFile);
+				verify(physicalFsProv).move(ciphertextSourceFile, ciphertextDestinationFile, StandardCopyOption.REPLACE_EXISTING);
+			}
+
+			@Test
 			@SuppressWarnings("unchecked")
 			public void moveDirectoryReplaceExistingNonEmpty() throws IOException {
 				when(cryptoPathMapper.getCiphertextFileType(cleartextSource)).thenReturn(CiphertextFileType.DIRECTORY);
