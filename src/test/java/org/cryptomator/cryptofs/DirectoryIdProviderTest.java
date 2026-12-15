@@ -110,6 +110,33 @@ public class DirectoryIdProviderTest {
 		verifyNoMoreInteractions(loader);
 	}
 
+	@Test
+	public void testLoadOfMissingDirFileReturnsNewIdEachTime() throws IOException {
+		when(loader.load(aPath)).thenReturn(null);
+
+		String first = inTest.load(aPath);
+		String second = inTest.load(aPath);
+
+		Assertions.assertNotNull(first);
+		Assertions.assertNotEquals("", first);
+		Assertions.assertNotNull(second);
+		Assertions.assertNotEquals(first, second);
+		verify(loader, times(2)).load(aPath);
+	}
+
+	@Test
+	public void testIdOfMissingDirFileIsNotCached() throws IOException {
+		when(loader.load(aPath)).thenReturn(null).thenReturn(aDirectoryId);
+
+		String inventedId = inTest.load(aPath);
+
+		Assertions.assertNotEquals(aDirectoryId, inventedId);
+		Assertions.assertSame(aDirectoryId, inTest.load(aPath));
+		Assertions.assertSame(aDirectoryId, inTest.load(aPath));
+		verify(loader, times(2)).load(aPath);
+		verifyNoMoreInteractions(loader);
+	}
+
 	private Matcher<? extends Throwable> hasCauseThat(Matcher<? extends Throwable> check) {
 		return new TypeSafeMatcher<Throwable>(Throwable.class) {
 			@Override

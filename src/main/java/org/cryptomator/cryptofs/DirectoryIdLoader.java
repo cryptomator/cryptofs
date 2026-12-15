@@ -13,7 +13,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.util.UUID;
 import java.util.function.Consumer;
 
 @CryptoFileSystemScoped
@@ -28,6 +27,13 @@ class DirectoryIdLoader implements CacheLoader<Path, String> {
 		this.eventConsumer = eventConsumer;
 	}
 
+	/**
+	 * Reads the directory id from the given dir file.
+	 *
+	 * @param dirFilePath Path of the dir file
+	 * @return The directory id or <code>null</code>, if the dir file does not exist
+	 * @throws IOException If the dir file is invalid or can not be read
+	 */
 	@Override
 	public String load(Path dirFilePath) throws IOException {
 		try (FileChannel ch = FileChannel.open(dirFilePath, StandardOpenOption.READ);
@@ -46,7 +52,7 @@ class DirectoryIdLoader implements CacheLoader<Path, String> {
 				return new String(bytes, StandardCharsets.UTF_8);
 			}
 		} catch (NoSuchFileException e) {
-			return UUID.randomUUID().toString();
+			return null; // not cached by the cache, see DirectoryIdProvider#load
 		}
 	}
 
