@@ -1,5 +1,6 @@
 package org.cryptomator.cryptofs.dir;
 
+import org.cryptomator.cryptofs.ReadonlyFlag;
 import org.cryptomator.cryptofs.VaultConfig;
 import org.cryptomator.cryptofs.event.ConflictResolutionFailedEvent;
 import org.cryptomator.cryptofs.event.ConflictResolvedEvent;
@@ -34,17 +35,19 @@ public class C9rConflictResolverTest {
 	private VaultConfig vaultConfig;
 	private Consumer<FilesystemEvent> eventConsumer = Mockito.mock(Consumer.class);
 	private Path cleartextPath = Mockito.mock(Path.class, "/clear/text/path/");
+	private ReadonlyFlag readonlyFlag;
 	private C9rConflictResolver conflictResolver;
 
 	@BeforeEach
 	public void setup() {
+		readonlyFlag = Mockito.mock(ReadonlyFlag.class);
 		cryptor = Mockito.mock(Cryptor.class);
 		fileNameCryptor = Mockito.mock(FileNameCryptor.class);
 		vaultConfig = Mockito.mock(VaultConfig.class);
 		Mockito.when(cryptor.fileNameCryptor()).thenReturn(fileNameCryptor);
 		Mockito.when(vaultConfig.getShorteningThreshold()).thenReturn(84); // results in max cleartext size = 44
 		Mockito.when(cleartextPath.resolve(Mockito.anyString())).thenReturn(cleartextPath);
-		conflictResolver = new C9rConflictResolver(cryptor, "foo", vaultConfig, eventConsumer, cleartextPath);
+		conflictResolver = new C9rConflictResolver(cryptor, "foo", vaultConfig, eventConsumer, cleartextPath, readonlyFlag);
 	}
 
 	@Test
@@ -68,6 +71,43 @@ public class C9rConflictResolverTest {
 
 		Stream<Node> result = conflictResolver.process(unresolved);
 		Assertions.assertFalse(result.findAny().isPresent());
+	}
+
+	@Test
+	public void testConflictingFileIsNotChangedInReadonlyMode(@TempDir Path dir) throws IOException {
+		Files.createFile(dir.resolve("foo (Created by Alice).c9r"));
+		Files.createFile(dir.resolve("foo.c9r"));
+		Mockito.when(readonlyFlag.isSet()).thenReturn(true);
+		Mockito.when(fileNameCryptor.encryptFilename(Mockito.any(), Mockito.any(), Mockito.any())).thenReturn("baz");
+		Node unresolved = new Node(dir.resolve("foo (Created by Alice).c9r"));
+		unresolved.cleartextName = "bar.txt";
+		unresolved.extractedCiphertext = "foo";
+
+		Stream<Node> result = conflictResolver.process(unresolved);
+
+		Assertions.assertFalse(result.findAny().isPresent());
+		Assertions.assertTrue(Files.exists(dir.resolve("foo (Created by Alice).c9r")));
+		Assertions.assertTrue(Files.exists(dir.resolve("foo.c9r")));
+		Assertions.assertFalse(Files.exists(dir.resolve("baz.c9r")));
+		Mockito.verifyNoInteractions(eventConsumer);
+	}
+
+	@Test
+	public void testConflictingDirectoryIsNotMovedOrDeletedInReadonlyMode(@TempDir Path dir) throws IOException {
+		Path conflicting = Files.createDirectory(dir.resolve("foo (Created by Alice).c9r"));
+		Path canonical = Files.createDirectory(dir.resolve("foo.c9r"));
+		Files.writeString(conflicting.resolve("dir.c9r"), DIR_ID);
+		Files.writeString(canonical.resolve("dir.c9r"), DIR_ID);
+		Mockito.when(readonlyFlag.isSet()).thenReturn(true);
+		Node unresolved = new Node(conflicting);
+		unresolved.cleartextName = "bar";
+		unresolved.extractedCiphertext = "foo";
+
+		Stream<Node> result = conflictResolver.process(unresolved);
+
+		Assertions.assertFalse(result.findAny().isPresent());
+		Assertions.assertTrue(Files.exists(conflicting.resolve("dir.c9r")));
+		Assertions.assertTrue(Files.exists(canonical.resolve("dir.c9r")));
 	}
 
 	@Test

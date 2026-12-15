@@ -1,6 +1,7 @@
 package org.cryptomator.cryptofs.dir;
 
 import jakarta.inject.Inject;
+import org.cryptomator.cryptofs.ReadonlyFlag;
 import org.cryptomator.cryptofs.common.Constants;
 import org.cryptomator.cryptofs.common.StringUtils;
 import org.cryptomator.cryptofs.inuse.InUseManager;
@@ -23,11 +24,13 @@ public class C9uConflictResolver {
 
 	private static final Logger LOG = LoggerFactory.getLogger(C9uConflictResolver.class);
 	private final InUseManager inUseManager;
+	private final ReadonlyFlag readonlyFlag;
 
 
 	@Inject
-	public C9uConflictResolver(InUseManager inUseManager) {
+	public C9uConflictResolver(InUseManager inUseManager, ReadonlyFlag readonlyFlag) {
 		this.inUseManager = inUseManager;
+		this.readonlyFlag = readonlyFlag;
 	}
 
 	/**
@@ -43,8 +46,12 @@ public class C9uConflictResolver {
 		Matcher matcher = BASE64_PATTERN.matcher(basename);
 		matcher.region(0, basename.length());
 		if (!matcher.matches()) { //any rename is considered bad
-			LOG.debug("Found renamed in-use-file {}. Deleting it.", node.ciphertextPath);
-			CompletableFuture.runAsync(() -> closeAndRemoveConflict(node, matcher));
+			if (readonlyFlag.isSet()) {
+				LOG.debug("Found renamed in-use-file {}. Not deleting it: Vault is read-only.", node.ciphertextPath);
+			} else {
+				LOG.debug("Found renamed in-use-file {}. Deleting it.", node.ciphertextPath);
+				CompletableFuture.runAsync(() -> closeAndRemoveConflict(node, matcher));
+			}
 		}
 		return Stream.empty();
 	}

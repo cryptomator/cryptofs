@@ -1,6 +1,7 @@
 package org.cryptomator.cryptofs.dir;
 
 import org.awaitility.Awaitility;
+import org.cryptomator.cryptofs.ReadonlyFlag;
 import org.cryptomator.cryptofs.common.Constants;
 import org.cryptomator.cryptofs.inuse.InUseManager;
 import org.junit.jupiter.api.Assertions;
@@ -22,12 +23,14 @@ import static org.mockito.Mockito.verify;
 public class C9uConflictResolverTest {
 
 	InUseManager inUseManager;
+	ReadonlyFlag readonlyFlag;
 	C9uConflictResolver c9uConflictResolver;
 
 	@BeforeEach
 	void beforeEach() {
 		inUseManager = Mockito.mock(InUseManager.class);
-		c9uConflictResolver = new C9uConflictResolver(inUseManager);
+		readonlyFlag = Mockito.mock(ReadonlyFlag.class);
+		c9uConflictResolver = new C9uConflictResolver(inUseManager, readonlyFlag);
 	}
 
 	@Test
@@ -58,6 +61,20 @@ public class C9uConflictResolverTest {
 		verify(inUseManager).checkUseStatus(dataCiphertextPath);
 	}
 
+	@Test
+	@DisplayName("If the vault is read-only, a renamed in-use-file is not deleted")
+	void renamedFileIsKeptInReadonlyMode(@TempDir Path tmpDir) throws IOException {
+		var ciphertextPath = tmpDir.resolve("aaaaBBBBccccDDDDeeeeFFFFggggHH== (conflicted copy)" + Constants.INUSE_FILE_SUFFIX);
+		Files.createFile(ciphertextPath);
+		Mockito.when(readonlyFlag.isSet()).thenReturn(true);
+		var node = new Node(ciphertextPath);
+
+		var result = c9uConflictResolver.process(node);
+
+		Assertions.assertEquals(0, result.count());
+		Awaitility.await().during(500, TimeUnit.MILLISECONDS).atMost(5, TimeUnit.SECONDS).until(() -> Files.exists(ciphertextPath));
+		verify(inUseManager, never()).checkUseStatus(any());
+	}
 	@Test
 	@DisplayName("If filename is mumbojumbo, the file is just deleted")
 	void NoBase64Deleted(@TempDir Path tmpDir) throws IOException {
