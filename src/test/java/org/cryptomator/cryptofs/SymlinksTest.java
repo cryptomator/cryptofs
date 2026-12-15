@@ -19,6 +19,8 @@ import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.spi.FileSystemProvider;
+import java.util.ArrayList;
+import java.util.List;
 
 public class SymlinksTest {
 
@@ -177,6 +179,41 @@ public class SymlinksTest {
 		Assertions.assertThrows(FileSystemLoopException.class, () -> {
 			inTest.resolveRecursively(cleartextPath1);
 		});
+	}
+
+	@Test
+	public void testResolveRecursivelyFollowsUpTo40Links() throws IOException {
+		var chain = mockSymlinkChain(40);
+
+		CryptoPath resolved = inTest.resolveRecursively(chain.get(0));
+
+		Assertions.assertSame(chain.get(40), resolved);
+	}
+
+	@Test
+	public void testResolveRecursivelyWithMoreThan40LinksThrowsFileSystemLoopException() throws IOException {
+		var chain = mockSymlinkChain(41);
+
+		Assertions.assertThrows(FileSystemLoopException.class, () -> {
+			inTest.resolveRecursively(chain.get(0));
+		});
+	}
+
+	/**
+	 * Mocks a chain <code>path0 -&gt; path1 -&gt; ... -&gt; pathN</code>, where the first N paths are symlinks and the last one is a regular file.
+	 */
+	private List<CryptoPath> mockSymlinkChain(int numLinks) throws IOException {
+		var chain = new ArrayList<CryptoPath>();
+		for (int i = 0; i <= numLinks; i++) {
+			chain.add(Mockito.mock(CryptoPath.class, "path" + i));
+		}
+		inTest = Mockito.spy(inTest);
+		for (int i = 0; i < numLinks; i++) {
+			Mockito.when(cryptoPathMapper.getCiphertextFileType(chain.get(i))).thenReturn(CiphertextFileType.SYMLINK);
+			Mockito.doReturn(chain.get(i + 1)).when(inTest).readSymbolicLink(chain.get(i));
+		}
+		Mockito.when(cryptoPathMapper.getCiphertextFileType(chain.get(numLinks))).thenReturn(CiphertextFileType.FILE);
+		return chain;
 	}
 
 }

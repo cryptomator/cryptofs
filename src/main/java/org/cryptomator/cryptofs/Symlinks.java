@@ -26,6 +26,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 @CryptoFileSystemScoped
 public class Symlinks {
 
+	private static final int MAX_SYMLINK_HOPS = 40; // same limit as MAXSYMLINKS on Linux
+
 	private final CryptoPathMapper cryptoPathMapper;
 	private final LongFileNameProvider longFileNameProvider;
 	private final OpenCryptoFiles openCryptoFiles;
@@ -111,6 +113,9 @@ public class Symlinks {
 			return cleartextPath;
 		}
 		if (ciphertextFileType == CiphertextFileType.SYMLINK) {
+			if (visitedLinks.size() >= MAX_SYMLINK_HOPS) {
+				throw new FileSystemLoopException(cleartextPath.toString()); // too many levels of symbolic links
+			}
 			CryptoPath resolvedPath = readSymbolicLink(cleartextPath);
 			visitedLinks.add(cleartextPath);
 			return resolveRecursively(visitedLinks, resolvedPath);
