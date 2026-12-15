@@ -18,6 +18,7 @@ import jakarta.inject.Inject;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
+import java.util.UUID;
 import java.util.concurrent.CompletionException;
 
 @CryptoFileSystemScoped
@@ -33,9 +34,18 @@ class DirectoryIdProvider {
 		this.ids = Caffeine.newBuilder().maximumSize(MAX_CACHE_SIZE).build(directoryIdLoader);
 	}
 
+	/**
+	 * Gets the directory id stored in the given dir file. If the dir file does not exist, a new random id is returned.
+	 * Such a new id is not cached, so that it can not shadow the dir file's actual content once the dir file exists.
+	 *
+	 * @param dirFilePath The dir file
+	 * @return The directory id
+	 * @throws IOException If the dir file can not be read
+	 */
 	public String load(Path dirFilePath) throws IOException {
 		try {
-			return ids.get(dirFilePath);
+			String id = ids.get(dirFilePath);
+			return id != null ? id : UUID.randomUUID().toString();
 		} catch (CompletionException e) {
 			LOG.warn("Failed to load directory id from {}", dirFilePath, e.getCause());
 			throw (IOException) e.getCause();

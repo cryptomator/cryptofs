@@ -48,24 +48,12 @@ public class DirectoryIdLoaderTest {
 	}
 
 	@Test
-	public void testDirectoryIdsForTwoNonExistingFilesDiffer() throws IOException {
+	public void testNoDirectoryIdForNonExistingFile() throws IOException {
 		doThrow(new NoSuchFileException("foo")).when(provider).newFileChannel(eq(dirFilePath), any());
 		doThrow(new NoSuchFileException("bar")).when(provider).newFileChannel(eq(otherDirFilePath), any());
 
-		String first = inTest.load(dirFilePath);
-		String second = inTest.load(otherDirFilePath);
-
-		Assertions.assertNotEquals(second, first);
-	}
-
-	@Test
-	public void testDirectoryIdForNonExistingFileIsNotEmpty() throws IOException {
-		doThrow(new NoSuchFileException("foo")).when(provider).newFileChannel(eq(dirFilePath), any());
-
-		String result = inTest.load(dirFilePath);
-
-		Assertions.assertNotNull(result);
-		Assertions.assertNotEquals("", result);
+		Assertions.assertNull(inTest.load(dirFilePath));
+		Assertions.assertNull(inTest.load(otherDirFilePath));
 	}
 
 	@Test
