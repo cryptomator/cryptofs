@@ -112,6 +112,10 @@ public class Symlinks {
 		}
 		if (ciphertextFileType == CiphertextFileType.SYMLINK) {
 			CryptoPath resolvedPath = readSymbolicLink(cleartextPath);
+			if (!resolvedPath.isAbsolute()) {
+				// relative link targets are relative to the directory containing the link
+				resolvedPath = cleartextPath.resolveSibling(resolvedPath).normalize();
+			}
 			visitedLinks.add(cleartextPath);
 			return resolveRecursively(visitedLinks, resolvedPath);
 		} else {
