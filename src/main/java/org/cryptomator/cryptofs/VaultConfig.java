@@ -109,11 +109,29 @@ public class VaultConfig {
 	 * @throws VaultConfigLoadException When parsing the token failed
 	 */
 	public static UnverifiedVaultConfig decode(String token) throws VaultConfigLoadException {
+		DecodedJWT decoded;
 		try {
-			return new UnverifiedVaultConfig(JWT.decode(token));
+			decoded = JWT.decode(token);
 		} catch (JWTDecodeException e) {
 			throw new VaultConfigLoadException("Failed to parse config: " + token);
 		}
+		// every valid config has a key id, a signature algorithm and a vault version:
+		if (decoded.getAlgorithm() == null) {
+			throw new VaultConfigLoadException("Vault config does not specify a signature algorithm.");
+		}
+		var keyId = decoded.getKeyId();
+		if (keyId == null) {
+			throw new VaultConfigLoadException("Vault config does not specify a key ID.");
+		}
+		try {
+			URI.create(keyId);
+		} catch (IllegalArgumentException e) {
+			throw new VaultConfigLoadException("Vault config contains an invalid key ID.");
+		}
+		if (decoded.getClaim(JSON_KEY_VAULTVERSION).asInt() == null) {
+			throw new VaultConfigLoadException("Vault config does not specify a valid vault version.");
+		}
+		return new UnverifiedVaultConfig(decoded);
 	}
 
 	/**

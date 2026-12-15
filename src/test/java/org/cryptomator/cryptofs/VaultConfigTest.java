@@ -21,7 +21,10 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Base64;
 
 public class VaultConfigTest {
 
@@ -106,6 +109,50 @@ public class VaultConfigTest {
 			Assertions.assertThrows(VaultKeyInvalidException.class, () -> {
 				VaultConfig.load(TOKEN_HS256, masterkeyLoader, 8);
 			});
+		}
+
+	}
+
+	@Nested
+	@DisplayName("Using tokens with missing or invalid values...")
+	public class WithMalformedToken {
+
+		private static String token(String headerJson, String payloadJson) {
+			var encoder = Base64.getUrlEncoder().withoutPadding();
+			return encoder.encodeToString(headerJson.getBytes(StandardCharsets.UTF_8)) + "." + encoder.encodeToString(payloadJson.getBytes(StandardCharsets.UTF_8)) + ".c2ln";
+		}
+
+		@Test
+		@DisplayName("decode() accepts a token with key id, algorithm and format")
+		public void testDecodeWellFormedToken() throws VaultConfigLoadException {
+			var decoded = VaultConfig.decode(token("{\"kid\":\"test:key\",\"alg\":\"HS256\"}", "{\"format\":8}"));
+
+			Assertions.assertEquals(URI.create("test:key"), decoded.getKeyId());
+			Assertions.assertEquals(8, decoded.allegedVaultVersion());
+		}
+
+		@DisplayName("decode() rejects token with")
+		@ParameterizedTest(name = "{0}")
+		@CsvSource(delimiter = '|', value = { //
+				"missing kid|{\"alg\":\"HS256\"}|{\"format\":8}", //
+				"invalid kid|{\"kid\":\"not a uri\",\"alg\":\"HS256\"}|{\"format\":8}", //
+				"missing alg|{\"kid\":\"test:key\"}|{\"format\":8}", //
+				"missing format|{\"kid\":\"test:key\",\"alg\":\"HS256\"}|{}", //
+				"non-numeric format|{\"kid\":\"test:key\",\"alg\":\"HS256\"}|{\"format\":\"8\"}"})
+		public void testDecodeRejectsMalformedToken(String description, String headerJson, String payloadJson) {
+			var token = token(headerJson, payloadJson);
+
+			Assertions.assertThrows(VaultConfigLoadException.class, () -> VaultConfig.decode(token));
+		}
+
+		@Test
+		@DisplayName("load() does not call the key loader for a token without kid")
+		public void testLoadWithoutKidDoesNotCallKeyLoader() throws MasterkeyLoadingFailedException {
+			var token = token("{\"alg\":\"HS256\"}", "{\"format\":8}");
+
+			Assertions.assertThrows(VaultConfigLoadException.class, () -> VaultConfig.load(token, masterkeyLoader, 8));
+
+			Mockito.verify(masterkeyLoader, Mockito.never()).loadKey(Mockito.any());
 		}
 
 	}
