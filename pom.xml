@@ -40,6 +40,9 @@
 		<mvn-source.version>3.4.0</mvn-source.version>
 		<mvn-javadoc.version>3.12.0</mvn-javadoc.version>
 		<mvn-gpg.version>3.2.8</mvn-gpg.version>
+		<mvn-help.version>3.6.0</mvn-help.version>
+		<mvn-sonar.version>5.9.0.7382</mvn-sonar.version>
+		<mvn-versions.version>2.26.0</mvn-versions.version>
 
 		<dependency-check.version>13.0.0</dependency-check.version>
 		<junit-tree-reporter.version>2.2.0</junit-tree-reporter.version>
@@ -169,6 +172,26 @@
 	</dependencies>
 
 	<build>
+		<pluginManagement>
+			<plugins>
+				<!-- plugins invoked directly from CI (see .github/workflows/build.yml); fix versions to avoid resolving the latest release at build time -->
+				<plugin>
+					<groupId>org.apache.maven.plugins</groupId>
+					<artifactId>maven-help-plugin</artifactId>
+					<version>${mvn-help.version}</version>
+				</plugin>
+				<plugin>
+					<groupId>org.codehaus.mojo</groupId>
+					<artifactId>versions-maven-plugin</artifactId>
+					<version>${mvn-versions.version}</version>
+				</plugin>
+				<plugin>
+					<groupId>org.sonarsource.scanner.maven</groupId>
+					<artifactId>sonar-maven-plugin</artifactId>
+					<version>${mvn-sonar.version}</version>
+				</plugin>
+			</plugins>
+		</pluginManagement>
 		<plugins>
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
