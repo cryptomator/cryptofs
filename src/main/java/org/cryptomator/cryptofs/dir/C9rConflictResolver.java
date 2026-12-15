@@ -16,6 +16,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
+import org.cryptomator.cryptofs.ReadonlyFlag;
 import org.cryptomator.cryptofs.VaultConfig;
 import org.cryptomator.cryptofs.common.Constants;
 import org.cryptomator.cryptofs.event.ConflictResolutionFailedEvent;
@@ -44,10 +45,12 @@ class C9rConflictResolver {
 	private final Path cleartextPath;
 	private final int maxCleartextFileNameLength;
 	private final Consumer<FilesystemEvent> eventConsumer;
+	private final ReadonlyFlag readonlyFlag;
 
 	@Inject
-	public C9rConflictResolver(Cryptor cryptor, @Named("dirId") String dirId, VaultConfig vaultConfig, Consumer<FilesystemEvent> eventConsumer, @Named("cleartextPath") Path cleartextPath) {
+	public C9rConflictResolver(Cryptor cryptor, @Named("dirId") String dirId, VaultConfig vaultConfig, Consumer<FilesystemEvent> eventConsumer, @Named("cleartextPath") Path cleartextPath, ReadonlyFlag readonlyFlag) {
 		this.cryptor = cryptor;
+		this.readonlyFlag = readonlyFlag;
 		this.dirId = dirId.getBytes(StandardCharsets.US_ASCII);
 		this.maxC9rFileNameLength = vaultConfig.getShorteningThreshold();
 		this.cleartextPath = cleartextPath;
@@ -66,6 +69,10 @@ class C9rConflictResolver {
 		} else if (node.fullCiphertextFileName.startsWith(".")) {
 			// ignore hidden files:
 			LOG.debug("Ignoring hidden file {}", node.ciphertextPath);
+			return Stream.empty();
+		} else if (readonlyFlag.isSet()) {
+			// resolving conflicts renames or deletes ciphertext files:
+			LOG.debug("Not resolving conflict for {}: Vault is read-only.", node.ciphertextPath);
 			return Stream.empty();
 		} else {
 			// conflicting file:
