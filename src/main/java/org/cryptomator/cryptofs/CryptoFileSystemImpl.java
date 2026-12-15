@@ -662,6 +662,9 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 	}
 
 	private void moveDirectory(CryptoPath cleartextSource, CryptoPath cleartextTarget, CopyOption[] options) throws IOException {
+		if (cleartextTarget.startsWith(cleartextSource)) {
+			throw new FileSystemException(cleartextSource.toString(), cleartextTarget.toString(), "Cannot move a directory into itself or one of its subdirectories.");
+		}
 		// Since we only rename the directory file, all ciphertext paths of subresources stay the same.
 		// Hence there is no need to re-map OpenCryptoFile entries.
 		CiphertextFilePath ciphertextSource = cryptoPathMapper.getCiphertextFilePath(cleartextSource);

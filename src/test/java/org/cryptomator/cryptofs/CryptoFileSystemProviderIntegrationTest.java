@@ -178,6 +178,61 @@ public class CryptoFileSystemProviderIntegrationTest {
 	}
 
 	@Nested
+	public class MoveDirectory {
+
+		@DisplayName("expect move of a directory into its own subdirectory to fail and keep the directory reachable")
+		@Test
+		public void testMoveIntoOwnSubdirectory(@TempDir Path tmpDir) throws IOException, MasterkeyLoadingFailedException {
+			MasterkeyLoader keyLoader = Mockito.mock(MasterkeyLoader.class);
+			Mockito.when(keyLoader.loadKey(Mockito.any())).thenAnswer(ignored -> new Masterkey(new byte[64]));
+			CryptoFileSystemProperties properties = cryptoFileSystemProperties() //
+					.withFlags() //
+					.withMasterkeyFilename("masterkey.cryptomator") //
+					.withKeyLoader(keyLoader) //
+					.build();
+			CryptoFileSystemProvider.initialize(tmpDir, properties, URI.create("test:key"));
+			try (CryptoFileSystem fs = CryptoFileSystemProvider.newFileSystem(tmpDir, properties)) {
+				Path dir = fs.getPath("/a");
+				Path sub = fs.getPath("/a/sub");
+				Files.createDirectory(dir);
+				Files.createDirectory(sub);
+
+				assertThrows(java.nio.file.FileSystemException.class, () -> Files.move(dir, fs.getPath("/a/sub/a")));
+				assertThrows(java.nio.file.FileSystemException.class, () -> Files.move(dir, fs.getPath("/a/a")));
+
+				assertTrue(Files.isDirectory(dir));
+				assertTrue(Files.isDirectory(sub));
+				assertTrue(Files.notExists(fs.getPath("/a/sub/a")));
+				assertTrue(Files.notExists(fs.getPath("/a/a")));
+			}
+		}
+
+		@DisplayName("expect move of a directory to a sibling with the same name prefix to succeed")
+		@Test
+		public void testMoveToSiblingWithSamePrefix(@TempDir Path tmpDir) throws IOException, MasterkeyLoadingFailedException {
+			MasterkeyLoader keyLoader = Mockito.mock(MasterkeyLoader.class);
+			Mockito.when(keyLoader.loadKey(Mockito.any())).thenAnswer(ignored -> new Masterkey(new byte[64]));
+			CryptoFileSystemProperties properties = cryptoFileSystemProperties() //
+					.withFlags() //
+					.withMasterkeyFilename("masterkey.cryptomator") //
+					.withKeyLoader(keyLoader) //
+					.build();
+			CryptoFileSystemProvider.initialize(tmpDir, properties, URI.create("test:key"));
+			try (CryptoFileSystem fs = CryptoFileSystemProvider.newFileSystem(tmpDir, properties)) {
+				Path dir = fs.getPath("/a");
+				Path sibling = fs.getPath("/ab");
+				Files.createDirectory(dir);
+
+				Files.move(dir, sibling);
+
+				assertTrue(Files.notExists(dir));
+				assertTrue(Files.isDirectory(sibling));
+			}
+		}
+
+	}
+
+	@Nested
 	@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 	@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 	public class InMemoryOrdered {
