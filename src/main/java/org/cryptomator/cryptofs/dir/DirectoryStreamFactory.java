@@ -13,9 +13,9 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.DirectoryStream.Filter;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 @CryptoFileSystemScoped
 public class DirectoryStreamFactory {
@@ -24,7 +24,7 @@ public class DirectoryStreamFactory {
 
 	private final CryptoPathMapper cryptoPathMapper;
 	private final DirectoryStreamComponent.Factory directoryStreamComponentFactory;
-	private final Map<CryptoDirectoryStream, DirectoryStream<Path>> streams = new HashMap<>();
+	private final Map<CryptoDirectoryStream, DirectoryStream<Path>> streams = new ConcurrentHashMap<>(); // streams remove themselves on close, without holding the monitor of this factory
 
 	private volatile boolean closed = false;
 
