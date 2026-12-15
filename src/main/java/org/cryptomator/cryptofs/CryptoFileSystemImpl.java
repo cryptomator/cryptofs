@@ -671,6 +671,8 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 			if (ArrayUtils.contains(options, StandardCopyOption.ATOMIC_MOVE)) {
 				throw new AtomicMoveNotSupportedException(cleartextSource.toString(), cleartextTarget.toString(), "Replacing directories during move requires non-atomic status checks.");
 			}
+			// check if target is in use by another device, as in moveFile():
+			checkUsage(cleartextTarget, ciphertextTarget);
 			// check if dir is empty:
 			Path targetCiphertextDirContentDir = cryptoPathMapper.getCiphertextDir(cleartextTarget).path();
 			boolean targetCiphertextDirExists = true;
@@ -681,8 +683,8 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 			} catch (NoSuchFileException e) {
 				targetCiphertextDirExists = false;
 			}
-			//delete dir link
-			Files.walkFileTree(ciphertextTarget.getRawPath(), DeletingFileVisitor.INSTANCE);
+			//delete dir link (detaches open handles of a replaced file)
+			deleteNode(ciphertextTarget);
 			// cleanup content dir
 			if (targetCiphertextDirExists) {
 				Files.walkFileTree(targetCiphertextDirContentDir, DeletingFileVisitor.INSTANCE);
