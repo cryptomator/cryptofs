@@ -428,6 +428,49 @@ public class MoveSymlinkReplaceExistingTest {
 		}
 	}
 
+	@Test
+	public void restoreStagedTargetWhenTypeInspectionFails(@TempDir Path tmpDir) throws Exception {
+		Path vault = tmpDir.resolve("vault");
+		Files.createDirectories(vault);
+		MasterkeyLoader keyLoader = Mockito.mock(MasterkeyLoader.class);
+		Mockito.when(keyLoader.loadKey(Mockito.any())).thenAnswer(ignored -> new Masterkey(new byte[64]));
+		var properties = cryptoFileSystemProperties().withMasterkeyFilename("masterkey.cryptomator").withKeyLoader(keyLoader).build();
+		CryptoFileSystemProvider.initialize(vault, properties, URI.create("test:key"));
+
+		try (CryptoFileSystem fs = CryptoFileSystemProvider.newFileSystem(vault, properties)) {
+			Path source = fs.getPath("/source");
+			Path target = fs.getPath("/target");
+			Path sourceTarget = fs.getPath("/linkedBySource.txt");
+			Path targetTarget = fs.getPath("/linkedByTarget.txt");
+			Files.createSymbolicLink(source, sourceTarget);
+			Path sourceRawDir = findSymlinkEntryDir(vault, null);
+			Files.createSymbolicLink(target, targetTarget);
+			Path targetRawDir = findSymlinkEntryDir(vault, sourceRawDir);
+			Path targetRawParent = targetRawDir.getParent();
+
+			try (var files = Mockito.mockStatic(Files.class, invocation -> {
+				if ("readAttributes".equals(invocation.getMethod().getName())
+						&& invocation.getArguments().length >= 2
+						&& invocation.getArgument(0) instanceof Path path
+						&& path.getFileName() != null
+						&& path.getFileName().toString().startsWith(".replacing-")) {
+					throw new AccessDeniedException(path.toString());
+				}
+				return invocation.callRealMethod();
+			})) {
+				assertThrows(AccessDeniedException.class, () -> Files.move(source, target, StandardCopyOption.REPLACE_EXISTING));
+			}
+
+			assertTrue(Files.isSymbolicLink(source));
+			assertEquals(sourceTarget, Files.readSymbolicLink(source));
+			assertTrue(Files.isSymbolicLink(target));
+			assertEquals(targetTarget, Files.readSymbolicLink(target));
+			try (var entries = Files.list(targetRawParent)) {
+				assertTrue(entries.noneMatch(p -> p.getFileName().toString().startsWith(".replacing-")));
+			}
+		}
+	}
+
 	private static Path findDirEntryDir(Path vault) throws java.io.IOException {
 		try (var paths = Files.walk(vault)) {
 			return paths.filter(p -> p.getFileName().toString().equals("dir.c9r"))

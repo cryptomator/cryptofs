@@ -653,20 +653,13 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 					// Stage the existing target under a short sibling name so a failed move can restore it.
 					stagedTarget = targetRawPath.resolveSibling(".replacing-" + UUID.randomUUID());
 					Files.move(targetRawPath, stagedTarget);
-					if (isCiphertextDirectoryNode(stagedTarget)) {
-						// Another thread created a directory after the marker probe: restore it instead of replacing it.
-						try {
-							restoreStagedTarget(stagedTarget, targetRawPath);
-						} catch (IOException restoreException) {
-							var directoryException = new DirectoryNotEmptyException(cleartextTarget.toString());
-							directoryException.addSuppressed(restoreException);
-							throw directoryException;
-						}
-						throw new DirectoryNotEmptyException(cleartextTarget.toString());
-					}
 				}
 			}
 			try {
+				if (stagedTarget != null && isCiphertextDirectoryNode(stagedTarget)) {
+					// Another thread created a directory after the marker probe: restore it instead of replacing it.
+					throw new DirectoryNotEmptyException(cleartextTarget.toString());
+				}
 				Files.move(ciphertextSource.getRawPath(), targetRawPath, options);
 			} catch (IOException | RuntimeException e) {
 				if (stagedTarget != null) {
