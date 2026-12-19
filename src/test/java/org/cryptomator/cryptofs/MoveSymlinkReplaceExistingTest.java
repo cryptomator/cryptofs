@@ -86,7 +86,7 @@ public class MoveSymlinkReplaceExistingTest {
 
 
 	@Test
-	public void rejectReplacementWhenSourceIsNotWritable(@TempDir Path tmpDir) throws Exception {
+	public void restoreStagedTargetWhenSourceNodeIsNotWritable(@TempDir Path tmpDir) throws Exception {
 		Assumptions.assumeTrue(Files.getFileStore(tmpDir).supportsFileAttributeView("posix"));
 		Path vault = tmpDir.resolve("vault");
 		Files.createDirectories(vault);
@@ -111,7 +111,14 @@ public class MoveSymlinkReplaceExistingTest {
 				Assumptions.assumeFalse(Files.isWritable(sourceRawDir), "Cannot enforce read-only source permissions");
 				assertThrows(AccessDeniedException.class, () -> Files.move(source, target, StandardCopyOption.REPLACE_EXISTING));
 			} finally {
-				Files.setPosixFilePermissions(sourceRawDir, PosixFilePermissions.fromString("rwxr-xr-x"));
+				try (var paths = Files.walk(vault)) {
+					paths.filter(Files::isDirectory).forEach(p -> {
+						try {
+							Files.setPosixFilePermissions(p, PosixFilePermissions.fromString("rwxr-xr-x"));
+						} catch (java.io.IOException ignored) {
+						}
+					});
+				}
 			}
 
 			assertTrue(Files.isSymbolicLink(source));
@@ -396,6 +403,35 @@ public class MoveSymlinkReplaceExistingTest {
 			assertTrue(Files.isSymbolicLink(source));
 			assertEquals(sourceTarget, Files.readSymbolicLink(source));
 			assertTrue(Files.isDirectory(target));
+		}
+	}
+
+	@Test
+	public void restoreDirectoryWithContentsMarkerStagedAfterRace(@TempDir Path tmpDir) throws Exception {
+		Path vault = tmpDir.resolve("vault");
+		Files.createDirectories(vault);
+		MasterkeyLoader keyLoader = Mockito.mock(MasterkeyLoader.class);
+		Mockito.when(keyLoader.loadKey(Mockito.any())).thenAnswer(ignored -> new Masterkey(new byte[64]));
+		var properties = cryptoFileSystemProperties().withMasterkeyFilename("masterkey.cryptomator").withKeyLoader(keyLoader).build();
+		CryptoFileSystemProvider.initialize(vault, properties, URI.create("test:key"));
+
+		try (CryptoFileSystem fs = CryptoFileSystemProvider.newFileSystem(vault, properties)) {
+			Path source = fs.getPath("/source");
+			Path target = fs.getPath("/target");
+			Path sourceTarget = fs.getPath("/linkedBySource.txt");
+			Files.createSymbolicLink(source, sourceTarget);
+			Files.createDirectory(target);
+			Path targetRawDir = findDirEntryDir(vault);
+			Files.writeString(targetRawDir.resolve("sentinel.txt"), "keep");
+			Files.writeString(targetRawDir.resolve("contents.c9r"), "shortened-file-marker");
+
+			assertThrows(DirectoryNotEmptyException.class, () -> Files.move(source, target, StandardCopyOption.REPLACE_EXISTING));
+
+			assertTrue(Files.isSymbolicLink(source));
+			assertEquals(sourceTarget, Files.readSymbolicLink(source));
+			assertTrue(Files.isDirectory(targetRawDir));
+			assertEquals("keep", Files.readString(targetRawDir.resolve("sentinel.txt")));
+			assertTrue(Files.exists(targetRawDir.resolve("dir.c9r")));
 		}
 	}
 

@@ -700,7 +700,10 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 		} catch (NoSuchFileException | NotDirectoryException e) {
 			return false;
 		}
-		// Symlinks are stored in a directory holding symlink.c9r; shortened files hold contents.c9r.
+		// Directory marker has precedence over symlink and shortened-file markers.
+		if (existsNoFollow(path.resolve(Constants.DIR_FILE_NAME))) {
+			return true;
+		}
 		boolean isSymlink = existsNoFollow(path.resolve(Constants.SYMLINK_FILE_NAME));
 		boolean isShortenedFile = existsNoFollow(path.resolve(Constants.CONTENTS_FILE_NAME));
 		return !isSymlink && !isShortenedFile;
@@ -739,9 +742,6 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 	private static void assertSourceMoveAccessible(Path sourceRawPath) throws IOException {
 		if (!Files.exists(sourceRawPath, LinkOption.NOFOLLOW_LINKS)) {
 			throw new NoSuchFileException(sourceRawPath.toString());
-		}
-		if (!Files.isWritable(sourceRawPath)) {
-			throw new AccessDeniedException(sourceRawPath.toString());
 		}
 		Path sourceParent = sourceRawPath.getParent();
 		if (sourceParent != null && !Files.isWritable(sourceParent)) {
