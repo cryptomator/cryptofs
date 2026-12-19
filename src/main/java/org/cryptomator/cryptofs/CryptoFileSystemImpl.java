@@ -636,6 +636,9 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 			checkUsage(cleartextTarget, ciphertextTarget);
 		}
 		try (OpenCryptoFiles.TwoPhaseMove twoPhaseMove = openCryptoFiles.prepareMove(ciphertextSource.getSymlinkFilePath(), ciphertextTarget.getSymlinkFilePath(), cleartextTarget, replaceExisting, ciphertextTarget.getFilePath())) {
+			if (cryptoPathMapper.getCiphertextFileType(cleartextSource) != CiphertextFileType.SYMLINK) {
+				throw new FileSystemException(cleartextSource.toString(), cleartextTarget.toString(), "Source is no longer a symbolic link.");
+			}
 			if (replaceExisting && !Files.exists(ciphertextTarget.getDirFilePath(), LinkOption.NOFOLLOW_LINKS)) {
 				Path targetRawPath = ciphertextTarget.getRawPath();
 				if (Files.isDirectory(targetRawPath, LinkOption.NOFOLLOW_LINKS)) {

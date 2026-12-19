@@ -1004,6 +1004,19 @@ public class CryptoFileSystemImplTest {
 			}
 
 			@Test
+			public void moveSymlinkRevalidatesSourceBeforeReplacingExisting() throws IOException {
+				when(cryptoPathMapper.getCiphertextFileType(cleartextSource)).thenReturn(CiphertextFileType.SYMLINK).thenThrow(new NoSuchFileException(cleartextSource.toString()));
+				TwoPhaseMove openFileMove = mock(TwoPhaseMove.class);
+				when(openCryptoFiles.prepareMove(ciphertextSourceSymlinkFile, ciphertextDestinationSymlinkFile, cleartextDestination, true, ciphertextDestinationFile)).thenReturn(openFileMove);
+
+				Assertions.assertThrows(NoSuchFileException.class, () -> inTest.move(cleartextSource, cleartextDestination, StandardCopyOption.REPLACE_EXISTING));
+
+				verify(openFileMove).close();
+				verify(physicalFsProv, never()).deleteIfExists(any());
+				verify(physicalFsProv, never()).move(any(), any(), any(CopyOption[].class));
+			}
+
+			@Test
 			public void moveSymlinkCommitsBeforeLongNameBookkeeping() throws IOException {
 				when(cryptoPathMapper.getCiphertextFileType(cleartextSource)).thenReturn(CiphertextFileType.SYMLINK);
 				when(physicalFsProv.deleteIfExists(ciphertextDestinationLongNameFile)).thenThrow(new AccessDeniedException("name.c9s"));
