@@ -15,6 +15,7 @@ import org.cryptomator.cryptofs.attr.AttributeViewProvider;
 import org.cryptomator.cryptofs.attr.AttributeViewType;
 import org.cryptomator.cryptofs.common.ArrayUtils;
 import org.cryptomator.cryptofs.common.CiphertextFileType;
+import org.cryptomator.cryptofs.common.Constants;
 import org.cryptomator.cryptofs.common.DeletingFileVisitor;
 import org.cryptomator.cryptofs.common.FinallyUtil;
 import org.cryptomator.cryptofs.dir.CiphertextDirectoryDeleter;
@@ -44,6 +45,7 @@ import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
+import java.nio.file.NotDirectoryException;
 import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.PathMatcher;
@@ -643,14 +645,25 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 			}
 			Path targetRawPath = ciphertextTarget.getRawPath();
 			Path stagedTarget = null;
-			if (replaceExisting && !Files.exists(ciphertextTarget.getDirFilePath(), LinkOption.NOFOLLOW_LINKS)) {
-				boolean targetExists = Files.exists(targetRawPath, LinkOption.NOFOLLOW_LINKS);
+			if (replaceExisting && !existsNoFollow(ciphertextTarget.getDirFilePath())) {
+				boolean targetExists = existsNoFollow(targetRawPath);
 				if (targetExists) {
 					assertSourceMoveAccessible(ciphertextSource.getRawPath());
 					assertDestinationMoveAccessible(targetRawPath);
 					// Stage the existing target under a short sibling name so a failed move can restore it.
 					stagedTarget = targetRawPath.resolveSibling(".replacing-" + UUID.randomUUID());
 					Files.move(targetRawPath, stagedTarget);
+					if (isCiphertextDirectoryNode(stagedTarget)) {
+						// Another thread created a directory after the marker probe: restore it instead of replacing it.
+						try {
+							restoreStagedTarget(stagedTarget, targetRawPath);
+						} catch (IOException restoreException) {
+							var directoryException = new DirectoryNotEmptyException(cleartextTarget.toString());
+							directoryException.addSuppressed(restoreException);
+							throw directoryException;
+						}
+						throw new DirectoryNotEmptyException(cleartextTarget.toString());
+					}
 				}
 			}
 			try {
@@ -675,6 +688,29 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 				deleteCiphertextPath(stagedTarget);
 			}
 		}
+	}
+
+	private static boolean existsNoFollow(Path path) throws IOException {
+		try {
+			Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+			return true;
+		} catch (NoSuchFileException | NotDirectoryException e) {
+			return false;
+		}
+	}
+
+	private static boolean isCiphertextDirectoryNode(Path path) throws IOException {
+		try {
+			if (!Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).isDirectory()) {
+				return false;
+			}
+		} catch (NoSuchFileException | NotDirectoryException e) {
+			return false;
+		}
+		// Symlinks are stored in a directory holding symlink.c9r; shortened files hold contents.c9r.
+		boolean isSymlink = existsNoFollow(path.resolve(Constants.SYMLINK_FILE_NAME));
+		boolean isShortenedFile = existsNoFollow(path.resolve(Constants.CONTENTS_FILE_NAME));
+		return !isSymlink && !isShortenedFile;
 	}
 
 	private static void restoreStagedTarget(Path stagedTarget, Path targetRawPath) throws IOException {

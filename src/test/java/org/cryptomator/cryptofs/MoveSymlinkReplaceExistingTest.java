@@ -18,6 +18,7 @@ import org.mockito.Mockito;
 import java.net.URI;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -364,6 +365,75 @@ public class MoveSymlinkReplaceExistingTest {
 					});
 				}
 			}
+		}
+	}
+
+	@Test
+	public void rejectReplacementWhenDestinationMarkerCannotBeInspected(@TempDir Path tmpDir) throws Exception {
+		Assumptions.assumeTrue(Files.getFileStore(tmpDir).supportsFileAttributeView("posix"));
+		Path vault = tmpDir.resolve("vault");
+		Files.createDirectories(vault);
+		MasterkeyLoader keyLoader = Mockito.mock(MasterkeyLoader.class);
+		Mockito.when(keyLoader.loadKey(Mockito.any())).thenAnswer(ignored -> new Masterkey(new byte[64]));
+		var properties = cryptoFileSystemProperties().withMasterkeyFilename("masterkey.cryptomator").withKeyLoader(keyLoader).build();
+		CryptoFileSystemProvider.initialize(vault, properties, URI.create("test:key"));
+
+		try (CryptoFileSystem fs = CryptoFileSystemProvider.newFileSystem(vault, properties)) {
+			Path source = fs.getPath("/source");
+			Path target = fs.getPath("/target");
+			Path sourceTarget = fs.getPath("/linkedBySource.txt");
+			Files.createSymbolicLink(source, sourceTarget);
+			Files.createDirectory(target);
+			Path targetRawDir = findDirEntryDir(vault);
+			Files.setPosixFilePermissions(targetRawDir, PosixFilePermissions.fromString("rw-rw-rw-"));
+			try {
+				Assumptions.assumeFalse(Files.isExecutable(targetRawDir), "Cannot enforce non-searchable destination permissions");
+				assertThrows(AccessDeniedException.class, () -> Files.move(source, target, StandardCopyOption.REPLACE_EXISTING));
+			} finally {
+				Files.setPosixFilePermissions(targetRawDir, PosixFilePermissions.fromString("rwxr-xr-x"));
+			}
+
+			assertTrue(Files.isSymbolicLink(source));
+			assertEquals(sourceTarget, Files.readSymbolicLink(source));
+			assertTrue(Files.isDirectory(target));
+		}
+	}
+
+	@Test
+	public void restoreDirectoryStagedAfterRace(@TempDir Path tmpDir) throws Exception {
+		Path vault = tmpDir.resolve("vault");
+		Files.createDirectories(vault);
+		MasterkeyLoader keyLoader = Mockito.mock(MasterkeyLoader.class);
+		Mockito.when(keyLoader.loadKey(Mockito.any())).thenAnswer(ignored -> new Masterkey(new byte[64]));
+		var properties = cryptoFileSystemProperties().withMasterkeyFilename("masterkey.cryptomator").withKeyLoader(keyLoader).build();
+		CryptoFileSystemProvider.initialize(vault, properties, URI.create("test:key"));
+
+		try (CryptoFileSystem fs = CryptoFileSystemProvider.newFileSystem(vault, properties)) {
+			Path source = fs.getPath("/source");
+			Path target = fs.getPath("/target");
+			Path sourceTarget = fs.getPath("/linkedBySource.txt");
+			Files.createSymbolicLink(source, sourceTarget);
+			Files.createDirectory(target);
+			Path targetRawDir = findDirEntryDir(vault);
+			Files.writeString(targetRawDir.resolve("sentinel.txt"), "keep");
+			// Simulate a directory whose dir.c9r marker was not yet written when the destination was probed.
+			Files.delete(targetRawDir.resolve("dir.c9r"));
+
+			assertThrows(DirectoryNotEmptyException.class, () -> Files.move(source, target, StandardCopyOption.REPLACE_EXISTING));
+
+			assertTrue(Files.isSymbolicLink(source));
+			assertEquals(sourceTarget, Files.readSymbolicLink(source));
+			assertTrue(Files.isDirectory(targetRawDir));
+			assertEquals("keep", Files.readString(targetRawDir.resolve("sentinel.txt")));
+		}
+	}
+
+	private static Path findDirEntryDir(Path vault) throws java.io.IOException {
+		try (var paths = Files.walk(vault)) {
+			return paths.filter(p -> p.getFileName().toString().equals("dir.c9r"))
+					.map(Path::getParent)
+					.findFirst()
+					.orElseThrow();
 		}
 	}
 
