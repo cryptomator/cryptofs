@@ -991,6 +991,19 @@ public class CryptoFileSystemImplTest {
 			}
 
 			@Test
+			public void moveSymlinkWithTargetInUse() throws IOException {
+				when(cryptoPathMapper.getCiphertextFileType(cleartextSource)).thenReturn(CiphertextFileType.SYMLINK);
+				when(inUseManager.isInUseByOthers(ciphertextDestinationFile)).thenReturn(true);
+
+				Assertions.assertThrows(FileAlreadyInUseException.class, () -> inTest.move(cleartextSource, cleartextDestination, StandardCopyOption.REPLACE_EXISTING));
+
+				verify(inUseManager).isInUseByOthers(ciphertextDestinationFile);
+				verify(openCryptoFiles, never()).prepareMove(any(), any(), any(), anyBoolean(), any(Path[].class));
+				verify(physicalFsProv, never()).deleteIfExists(any());
+				verify(physicalFsProv, never()).move(any(), any(), any(CopyOption[].class));
+			}
+
+			@Test
 			public void moveSymlinkCommitsBeforeLongNameBookkeeping() throws IOException {
 				when(cryptoPathMapper.getCiphertextFileType(cleartextSource)).thenReturn(CiphertextFileType.SYMLINK);
 				when(physicalFsProv.deleteIfExists(ciphertextDestinationLongNameFile)).thenThrow(new AccessDeniedException("name.c9s"));

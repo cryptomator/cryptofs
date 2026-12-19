@@ -632,6 +632,9 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 		if (replaceExisting && ArrayUtils.contains(options, StandardCopyOption.ATOMIC_MOVE)) {
 			throw new AtomicMoveNotSupportedException(cleartextSource.toString(), cleartextTarget.toString(), "Replacing symlinks during move requires non-atomic status checks.");
 		}
+		if (replaceExisting) {
+			checkUsage(cleartextTarget, ciphertextTarget);
+		}
 		try (OpenCryptoFiles.TwoPhaseMove twoPhaseMove = openCryptoFiles.prepareMove(ciphertextSource.getSymlinkFilePath(), ciphertextTarget.getSymlinkFilePath(), cleartextTarget, replaceExisting, ciphertextTarget.getFilePath())) {
 			if (replaceExisting && !Files.exists(ciphertextTarget.getDirFilePath(), LinkOption.NOFOLLOW_LINKS)) {
 				Path targetRawPath = ciphertextTarget.getRawPath();
