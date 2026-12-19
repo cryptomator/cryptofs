@@ -651,7 +651,7 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 					assertSourceMoveAccessible(ciphertextSource.getRawPath());
 					assertDestinationMoveAccessible(targetRawPath);
 					// Stage the existing target under a short sibling name so a failed move can restore it.
-					stagedTarget = targetRawPath.resolveSibling(".replacing-" + UUID.randomUUID());
+					stagedTarget = targetRawPath.resolveSibling(Constants.STAGED_FILE_PREFIX + UUID.randomUUID());
 					Files.move(targetRawPath, stagedTarget);
 				}
 			}
