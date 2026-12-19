@@ -10,6 +10,13 @@ public sealed interface UseToken extends Closeable permits RealUseToken, UseToke
 
 	default void moveTo(Path newCiphertextPath) {}
 
+	/**
+	 * Blocks the scheduled in-use file refresh until the returned action runs.
+	 */
+	default Runnable suspendRefresh() {
+		return () -> {};
+	}
+
 	default boolean isClosed() {
 		return false;
 	}

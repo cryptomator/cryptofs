@@ -29,6 +29,7 @@ public final class Constants {
 	public static final String CONTENTS_FILE_NAME = "contents.c9r";
 	public static final String INFLATED_FILE_NAME = "name.c9s";
 	public static final String DIR_ID_BACKUP_FILE_NAME = "dirid.c9r";
+	public static final String STAGED_FILE_PREFIX = ".replacing-";
 
 	public static final int MAX_SYMLINK_LENGTH = 32767; // max path length on NTFS and FAT32: 32k-1
 	public static final int MAX_DIR_ID_LENGTH = 36; // UUIDv4: hex-encoded 16 byte int + 4 hyphens = 36 ASCII chars
