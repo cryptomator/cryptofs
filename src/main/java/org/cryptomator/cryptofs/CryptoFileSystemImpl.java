@@ -667,7 +667,7 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 			if (option == null) {
 				throw new NullPointerException("options contains null");
 			}
-			if (option != StandardCopyOption.REPLACE_EXISTING && option != StandardCopyOption.ATOMIC_MOVE) {
+			if (option != StandardCopyOption.REPLACE_EXISTING && option != StandardCopyOption.ATOMIC_MOVE && option != LinkOption.NOFOLLOW_LINKS) {
 				throw new UnsupportedOperationException("Unsupported move option: " + option);
 			}
 		}
@@ -679,6 +679,10 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 		}
 		if (!Files.isWritable(sourceRawPath)) {
 			throw new AccessDeniedException(sourceRawPath.toString());
+		}
+		Path sourceParent = sourceRawPath.getParent();
+		if (sourceParent != null && !Files.isWritable(sourceParent)) {
+			throw new AccessDeniedException(sourceParent.toString());
 		}
 	}
 
