@@ -630,6 +630,14 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 		CiphertextFilePath ciphertextTarget = cryptoPathMapper.getCiphertextFilePath(cleartextTarget);
 		boolean replaceExisting = ArrayUtils.contains(options, StandardCopyOption.REPLACE_EXISTING);
 		try (OpenCryptoFiles.TwoPhaseMove twoPhaseMove = openCryptoFiles.prepareMove(ciphertextSource.getSymlinkFilePath(), ciphertextTarget.getSymlinkFilePath(), cleartextTarget, replaceExisting, ciphertextTarget.getFilePath())) {
+			if (replaceExisting && !Files.exists(ciphertextTarget.getDirFilePath(), LinkOption.NOFOLLOW_LINKS)) {
+				Path targetRawPath = ciphertextTarget.getRawPath();
+				if (Files.isDirectory(targetRawPath, LinkOption.NOFOLLOW_LINKS)) {
+					Files.walkFileTree(targetRawPath, DeletingFileVisitor.INSTANCE);
+				} else if (Files.exists(targetRawPath, LinkOption.NOFOLLOW_LINKS)) {
+					Files.deleteIfExists(targetRawPath);
+				}
+			}
 			Files.move(ciphertextSource.getRawPath(), ciphertextTarget.getRawPath(), options);
 			twoPhaseMove.commit();
 			if (ciphertextTarget.isShortened()) {
