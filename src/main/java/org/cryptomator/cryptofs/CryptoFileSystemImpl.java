@@ -648,8 +648,8 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 				if (targetExists) {
 					assertSourceMoveAccessible(ciphertextSource.getRawPath());
 					assertDestinationMoveAccessible(targetRawPath);
-					// Stage the existing target in its parent directory so a failed move can restore it.
-					stagedTarget = targetRawPath.resolveSibling(targetRawPath.getFileName().toString() + ".replacing-" + UUID.randomUUID());
+					// Stage the existing target under a short sibling name so a failed move can restore it.
+					stagedTarget = targetRawPath.resolveSibling(".replacing-" + UUID.randomUUID());
 					Files.move(targetRawPath, stagedTarget);
 				}
 			}
@@ -658,16 +658,12 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 			} catch (IOException | RuntimeException e) {
 				if (stagedTarget != null) {
 					try {
-						deleteCiphertextPath(targetRawPath);
-						Files.move(stagedTarget, targetRawPath, StandardCopyOption.REPLACE_EXISTING);
+						restoreStagedTarget(stagedTarget, targetRawPath);
 					} catch (IOException restoreException) {
 						e.addSuppressed(restoreException);
 					}
 				}
 				throw e;
-			}
-			if (stagedTarget != null) {
-				deleteCiphertextPath(stagedTarget);
 			}
 			twoPhaseMove.commit();
 			if (ciphertextTarget.isShortened()) {
@@ -675,7 +671,18 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 			} else {
 				Files.deleteIfExists(ciphertextTarget.getInflatedNamePath()); // no longer needed if not shortened
 			}
+			if (stagedTarget != null) {
+				deleteCiphertextPath(stagedTarget);
+			}
 		}
+	}
+
+	private static void restoreStagedTarget(Path stagedTarget, Path targetRawPath) throws IOException {
+		if (Files.exists(targetRawPath, LinkOption.NOFOLLOW_LINKS)) {
+			// Another operation recreated the destination after we staged it; preserve it and keep the staged backup.
+			throw new FileAlreadyExistsException(targetRawPath.toString(), null, "Destination was recreated while replacing it");
+		}
+		Files.move(stagedTarget, targetRawPath);
 	}
 
 	private static void deleteCiphertextPath(Path path) throws IOException {

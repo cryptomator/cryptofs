@@ -272,4 +272,109 @@ public class MoveSymlinkReplaceExistingTest {
 		}
 	}
 
+
+	@Test
+	public void replaceExistingSymlinkWithNearLimitCiphertextName(@TempDir Path tmpDir) throws Exception {
+		Path vault = tmpDir.resolve("vault");
+		Files.createDirectories(vault);
+		MasterkeyLoader keyLoader = Mockito.mock(MasterkeyLoader.class);
+		Mockito.when(keyLoader.loadKey(Mockito.any())).thenAnswer(ignored -> new Masterkey(new byte[64]));
+		var properties = cryptoFileSystemProperties().withMasterkeyFilename("masterkey.cryptomator").withKeyLoader(keyLoader).build();
+		CryptoFileSystemProvider.initialize(vault, properties, URI.create("test:key"));
+
+		try (CryptoFileSystem fs = CryptoFileSystemProvider.newFileSystem(vault, properties)) {
+			Path source = fs.getPath("/source");
+			Path sourceTarget = fs.getPath("/linkedBySource.txt");
+			Files.createSymbolicLink(source, sourceTarget);
+			Path sourceRawDir = findSymlinkEntryDir(vault, null);
+
+			Path target = null;
+			Path targetRawDir = null;
+			for (int len = 100; len <= 220; len++) {
+				Path candidate = fs.getPath("/" + "t".repeat(len));
+				Files.createSymbolicLink(candidate, fs.getPath("/linkedByTarget.txt"));
+				Path candidateRawDir = findSymlinkEntryDir(vault, sourceRawDir);
+				int stagedLength = ".replacing-".length() + 36;
+				if (candidateRawDir.getFileName().toString().length() + stagedLength > 255) {
+					target = candidate;
+					targetRawDir = candidateRawDir;
+					break;
+				}
+				Files.delete(candidate);
+			}
+			Assumptions.assumeTrue(target != null && targetRawDir != null, "No cleartext name produces a near-limit ciphertext component");
+			Path finalTarget = target;
+
+			assertDoesNotThrow(() -> Files.move(source, finalTarget, StandardCopyOption.REPLACE_EXISTING));
+
+			assertTrue(Files.isSymbolicLink(finalTarget));
+			assertEquals(sourceTarget, Files.readSymbolicLink(finalTarget));
+			assertTrue(Files.notExists(source, LinkOption.NOFOLLOW_LINKS));
+		}
+	}
+
+	@Test
+	public void completeNameBookkeepingWhenStagedTargetCleanupFails(@TempDir Path tmpDir) throws Exception {
+		Assumptions.assumeTrue(Files.getFileStore(tmpDir).supportsFileAttributeView("posix"));
+		Path vault = tmpDir.resolve("vault");
+		Files.createDirectories(vault);
+		MasterkeyLoader keyLoader = Mockito.mock(MasterkeyLoader.class);
+		Mockito.when(keyLoader.loadKey(Mockito.any())).thenAnswer(ignored -> new Masterkey(new byte[64]));
+		var properties = cryptoFileSystemProperties().withMasterkeyFilename("masterkey.cryptomator").withKeyLoader(keyLoader).build();
+		CryptoFileSystemProvider.initialize(vault, properties, URI.create("test:key"));
+
+		Path stagedBackup = null;
+		try (CryptoFileSystem fs = CryptoFileSystemProvider.newFileSystem(vault, properties)) {
+			Path source = fs.getPath("/" + "s".repeat(180));
+			Path target = fs.getPath("/" + "t".repeat(180));
+			Path sourceTarget = fs.getPath("/linkedBySource.txt");
+			Path targetTarget = fs.getPath("/linkedByTarget.txt");
+			Files.createSymbolicLink(source, sourceTarget);
+			Path sourceRawDir = findSymlinkEntryDir(vault, null);
+			Files.createSymbolicLink(target, targetTarget);
+			Path targetRawDir = findSymlinkEntryDir(vault, sourceRawDir);
+			Assumptions.assumeTrue(targetRawDir.getFileName().toString().endsWith(".c9s"), "Expected shortened target directory");
+			Files.setPosixFilePermissions(targetRawDir, PosixFilePermissions.fromString("-wx-wx-wx"));
+			try {
+				Assumptions.assumeFalse(Files.isReadable(targetRawDir), "Cannot enforce unreadable destination permissions");
+				assertThrows(AccessDeniedException.class, () -> Files.move(source, target, StandardCopyOption.REPLACE_EXISTING));
+			} finally {
+				for (Path p : Files.list(targetRawDir.getParent()).toList()) {
+					if (p.getFileName().toString().startsWith(".replacing-")) {
+						stagedBackup = p;
+						Files.setPosixFilePermissions(p, PosixFilePermissions.fromString("rwxr-xr-x"));
+					}
+				}
+				if (Files.exists(targetRawDir)) {
+					Files.setPosixFilePermissions(targetRawDir, PosixFilePermissions.fromString("rwxr-xr-x"));
+				}
+			}
+			assertTrue(Files.isSymbolicLink(target));
+			assertEquals(sourceTarget, Files.readSymbolicLink(target));
+			assertTrue(Files.notExists(source, LinkOption.NOFOLLOW_LINKS));
+		} finally {
+			if (stagedBackup != null && Files.exists(stagedBackup)) {
+				Files.setPosixFilePermissions(stagedBackup, PosixFilePermissions.fromString("rwxr-xr-x"));
+				try (var paths = Files.walk(stagedBackup)) {
+					paths.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+						try {
+							Files.deleteIfExists(p);
+						} catch (java.io.IOException ignored) {
+						}
+					});
+				}
+			}
+		}
+	}
+
+	private static Path findSymlinkEntryDir(Path vault, Path excluded) throws java.io.IOException {
+		try (var paths = Files.walk(vault)) {
+			return paths.filter(p -> p.getFileName().toString().equals("symlink.c9r"))
+					.map(Path::getParent)
+					.filter(p -> !p.equals(excluded))
+					.findFirst()
+					.orElseThrow();
+		}
+	}
+
 }
