@@ -107,6 +107,7 @@ public class MoveSymlinkReplaceExistingTest {
 			Files.createSymbolicLink(target, targetTarget);
 			Files.setPosixFilePermissions(sourceRawDir, PosixFilePermissions.fromString("r-xr-xr-x"));
 			try {
+				Assumptions.assumeFalse(Files.isWritable(sourceRawDir), "Cannot enforce read-only source permissions");
 				assertThrows(AccessDeniedException.class, () -> Files.move(source, target, StandardCopyOption.REPLACE_EXISTING));
 			} finally {
 				Files.setPosixFilePermissions(sourceRawDir, PosixFilePermissions.fromString("rwxr-xr-x"));
@@ -169,9 +170,51 @@ public class MoveSymlinkReplaceExistingTest {
 			Files.createSymbolicLink(target, targetTarget);
 			Files.setPosixFilePermissions(sourceRawParent, PosixFilePermissions.fromString("r-xr-xr-x"));
 			try {
+				Assumptions.assumeFalse(Files.isWritable(sourceRawParent), "Cannot enforce read-only source parent permissions");
 				assertThrows(AccessDeniedException.class, () -> Files.move(source, target, StandardCopyOption.REPLACE_EXISTING));
 			} finally {
 				Files.setPosixFilePermissions(sourceRawParent, PosixFilePermissions.fromString("rwxr-xr-x"));
+			}
+
+			assertTrue(Files.isSymbolicLink(source));
+			assertEquals(sourceTarget, Files.readSymbolicLink(source));
+			assertTrue(Files.isSymbolicLink(target));
+			assertEquals(targetTarget, Files.readSymbolicLink(target));
+		}
+	}
+
+	@Test
+	public void rejectReplacementWhenDestinationParentIsNotWritable(@TempDir Path tmpDir) throws Exception {
+		Assumptions.assumeTrue(Files.getFileStore(tmpDir).supportsFileAttributeView("posix"));
+		Path vault = tmpDir.resolve("vault");
+		Files.createDirectories(vault);
+		MasterkeyLoader keyLoader = Mockito.mock(MasterkeyLoader.class);
+		Mockito.when(keyLoader.loadKey(Mockito.any())).thenAnswer(ignored -> new Masterkey(new byte[64]));
+		var properties = cryptoFileSystemProperties().withMasterkeyFilename("masterkey.cryptomator").withKeyLoader(keyLoader).build();
+		CryptoFileSystemProvider.initialize(vault, properties, URI.create("test:key"));
+
+		try (CryptoFileSystem fs = CryptoFileSystemProvider.newFileSystem(vault, properties)) {
+			Path sourceDir = fs.getPath("/sourceDir");
+			Path targetDir = fs.getPath("/targetDir");
+			Files.createDirectories(sourceDir);
+			Files.createDirectories(targetDir);
+			Path source = sourceDir.resolve("source");
+			Path target = targetDir.resolve("target");
+			Path sourceTarget = fs.getPath("/linkedBySource.txt");
+			Path targetTarget = fs.getPath("/linkedByTarget.txt");
+			Files.createSymbolicLink(target, targetTarget);
+			Path targetRawDir;
+			try (var paths = Files.walk(vault)) {
+				targetRawDir = paths.filter(p -> p.getFileName().toString().equals("symlink.c9r")).findFirst().orElseThrow().getParent();
+			}
+			Files.createSymbolicLink(source, sourceTarget);
+			Path targetRawParent = targetRawDir.getParent();
+			Files.setPosixFilePermissions(targetRawParent, PosixFilePermissions.fromString("r-xr-xr-x"));
+			try {
+				Assumptions.assumeFalse(Files.isWritable(targetRawParent), "Cannot enforce read-only destination parent permissions");
+				assertThrows(AccessDeniedException.class, () -> Files.move(source, target, StandardCopyOption.REPLACE_EXISTING));
+			} finally {
+				Files.setPosixFilePermissions(targetRawParent, PosixFilePermissions.fromString("rwxr-xr-x"));
 			}
 
 			assertTrue(Files.isSymbolicLink(source));

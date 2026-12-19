@@ -645,6 +645,7 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 				boolean targetExists = Files.exists(targetRawPath, LinkOption.NOFOLLOW_LINKS);
 				if (targetExists) {
 					assertSourceMoveAccessible(ciphertextSource.getRawPath());
+					assertDestinationMoveAccessible(targetRawPath);
 				}
 				if (Files.isDirectory(targetRawPath, LinkOption.NOFOLLOW_LINKS)) {
 					Files.walkFileTree(targetRawPath, DeletingFileVisitor.INSTANCE);
@@ -683,6 +684,13 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 		Path sourceParent = sourceRawPath.getParent();
 		if (sourceParent != null && !Files.isWritable(sourceParent)) {
 			throw new AccessDeniedException(sourceParent.toString());
+		}
+	}
+
+	private static void assertDestinationMoveAccessible(Path targetRawPath) throws IOException {
+		Path targetParent = targetRawPath.getParent();
+		if (targetParent != null && !Files.isWritable(targetParent)) {
+			throw new AccessDeniedException(targetParent.toString());
 		}
 	}
 
