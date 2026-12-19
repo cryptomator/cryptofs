@@ -68,6 +68,7 @@ import java.util.EnumSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -640,26 +641,51 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 			if (cryptoPathMapper.getCiphertextFileType(cleartextSource) != CiphertextFileType.SYMLINK) {
 				throw new FileSystemException(cleartextSource.toString(), cleartextTarget.toString(), "Source is no longer a symbolic link.");
 			}
+			Path targetRawPath = ciphertextTarget.getRawPath();
+			Path stagedTarget = null;
 			if (replaceExisting && !Files.exists(ciphertextTarget.getDirFilePath(), LinkOption.NOFOLLOW_LINKS)) {
-				Path targetRawPath = ciphertextTarget.getRawPath();
 				boolean targetExists = Files.exists(targetRawPath, LinkOption.NOFOLLOW_LINKS);
 				if (targetExists) {
 					assertSourceMoveAccessible(ciphertextSource.getRawPath());
 					assertDestinationMoveAccessible(targetRawPath);
-				}
-				if (Files.isDirectory(targetRawPath, LinkOption.NOFOLLOW_LINKS)) {
-					Files.walkFileTree(targetRawPath, DeletingFileVisitor.INSTANCE);
-				} else if (targetExists) {
-					Files.deleteIfExists(targetRawPath);
+					// Stage the existing target in its parent directory so a failed move can restore it.
+					stagedTarget = targetRawPath.resolveSibling(targetRawPath.getFileName().toString() + ".replacing-" + UUID.randomUUID());
+					Files.move(targetRawPath, stagedTarget);
 				}
 			}
-			Files.move(ciphertextSource.getRawPath(), ciphertextTarget.getRawPath(), options);
+			try {
+				Files.move(ciphertextSource.getRawPath(), targetRawPath, options);
+			} catch (IOException | RuntimeException e) {
+				if (stagedTarget != null) {
+					try {
+						deleteCiphertextPath(targetRawPath);
+						Files.move(stagedTarget, targetRawPath, StandardCopyOption.REPLACE_EXISTING);
+					} catch (IOException restoreException) {
+						e.addSuppressed(restoreException);
+					}
+				}
+				throw e;
+			}
+			if (stagedTarget != null) {
+				deleteCiphertextPath(stagedTarget);
+			}
 			twoPhaseMove.commit();
 			if (ciphertextTarget.isShortened()) {
 				ciphertextTarget.persistLongFileName();
 			} else {
 				Files.deleteIfExists(ciphertextTarget.getInflatedNamePath()); // no longer needed if not shortened
 			}
+		}
+	}
+
+	private static void deleteCiphertextPath(Path path) throws IOException {
+		if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+			return;
+		}
+		if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+			Files.walkFileTree(path, DeletingFileVisitor.INSTANCE);
+		} else {
+			Files.deleteIfExists(path);
 		}
 	}
 
