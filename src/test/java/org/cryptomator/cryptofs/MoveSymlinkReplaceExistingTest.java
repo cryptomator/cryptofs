@@ -8,6 +8,7 @@
  *******************************************************************************/
 package org.cryptomator.cryptofs;
 
+import org.awaitility.Awaitility;
 import org.cryptomator.cryptolib.api.Masterkey;
 import org.cryptomator.cryptolib.api.MasterkeyLoader;
 import org.junit.jupiter.api.Assumptions;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 
 import java.net.URI;
+import java.nio.channels.FileChannel;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.DirectoryNotEmptyException;
@@ -23,11 +25,14 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.concurrent.TimeUnit;
 
 import static org.cryptomator.cryptofs.CryptoFileSystemProperties.cryptoFileSystemProperties;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -504,6 +509,131 @@ public class MoveSymlinkReplaceExistingTest {
 			try (var entries = Files.list(targetRawParent)) {
 				assertTrue(entries.noneMatch(p -> p.getFileName().toString().startsWith(".replacing-")));
 			}
+		}
+	}
+
+
+	@Test
+	public void acceptProviderRenameWhenSourceParentIsNotWritable(@TempDir Path tmpDir) throws Exception {
+		Path vault = tmpDir.resolve("vault");
+		Files.createDirectories(vault);
+		MasterkeyLoader keyLoader = Mockito.mock(MasterkeyLoader.class);
+		Mockito.when(keyLoader.loadKey(Mockito.any())).thenAnswer(ignored -> new Masterkey(new byte[64]));
+		var properties = cryptoFileSystemProperties().withMasterkeyFilename("masterkey.cryptomator").withKeyLoader(keyLoader).build();
+		CryptoFileSystemProvider.initialize(vault, properties, URI.create("test:key"));
+
+		try (CryptoFileSystem fs = CryptoFileSystemProvider.newFileSystem(vault, properties)) {
+			Path sourceDir = fs.getPath("/sourceDir");
+			Path targetDir = fs.getPath("/targetDir");
+			Files.createDirectories(sourceDir);
+			Files.createDirectories(targetDir);
+			Path source = sourceDir.resolve("source");
+			Path target = targetDir.resolve("target");
+			Path sourceTarget = fs.getPath("/linkedBySource.txt");
+			Path targetTarget = fs.getPath("/linkedByTarget.txt");
+			Files.createSymbolicLink(source, sourceTarget);
+			Path sourceRawDir = findSymlinkEntryDir(vault, null);
+			Path sourceRawParent = sourceRawDir.getParent();
+			Files.createSymbolicLink(target, targetTarget);
+
+			try (var files = Mockito.mockStatic(Files.class, invocation -> {
+				if ("isWritable".equals(invocation.getMethod().getName())
+						&& invocation.getArguments().length == 1
+						&& invocation.getArgument(0) instanceof Path path
+						&& path.equals(sourceRawParent)) {
+					return false;
+				}
+				return invocation.callRealMethod();
+			})) {
+				assertDoesNotThrow(() -> Files.move(source, target, StandardCopyOption.REPLACE_EXISTING));
+			}
+
+			assertTrue(Files.isSymbolicLink(target));
+			assertEquals(sourceTarget, Files.readSymbolicLink(target));
+			assertTrue(Files.notExists(source, LinkOption.NOFOLLOW_LINKS));
+		}
+	}
+
+	@Test
+	public void preserveTargetUseTokenWhenStagedReplacementRollsBack(@TempDir Path tmpDir) throws Exception {
+		Path vault = tmpDir.resolve("vault");
+		Files.createDirectories(vault);
+		MasterkeyLoader keyLoader = Mockito.mock(MasterkeyLoader.class);
+		Mockito.when(keyLoader.loadKey(Mockito.any())).thenAnswer(ignored -> new Masterkey(new byte[64]));
+		var properties = cryptoFileSystemProperties().withMasterkeyFilename("masterkey.cryptomator").withKeyLoader(keyLoader).withOwnerGetter(() -> "test-owner").build();
+		CryptoFileSystemProvider.initialize(vault, properties, URI.create("test:key"));
+
+		try (CryptoFileSystem fs = CryptoFileSystemProvider.newFileSystem(vault, properties)) {
+			Path source = fs.getPath("/source");
+			Path sourceTarget = fs.getPath("/linkedBySource.txt");
+			Path target = fs.getPath("/" + "t".repeat(180));
+			Files.createSymbolicLink(source, sourceTarget);
+			Path sourceRawDir = findSymlinkEntryDir(vault, null);
+			Path targetRawDir;
+			try (FileChannel writer = FileChannel.open(target, StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
+				targetRawDir = findContentsEntryDir(vault, null);
+				Path tokenFile = targetRawDir.resolve("contents.c9u");
+				Awaitility.await().atMost(10, TimeUnit.SECONDS).until(() -> Files.exists(tokenFile));
+				Object token = findUseToken(fs, targetRawDir.resolve("contents.c9r"));
+				var refresh = token.getClass().getDeclaredMethod("refresh");
+				refresh.setAccessible(true);
+				Thread[] refreshThread = new Thread[1];
+				try (var files = Mockito.mockStatic(Files.class, invocation -> {
+					if ("move".equals(invocation.getMethod().getName())) {
+						Object[] args = invocation.getArguments();
+						if (args.length >= 2 && args[0] instanceof Path src && args[1] instanceof Path dst) {
+							if (src.equals(targetRawDir) && dst.getFileName() != null && dst.getFileName().toString().startsWith(".replacing-")) {
+								Object result = invocation.callRealMethod();
+								Thread t = new Thread(() -> {
+									try {
+										refresh.invoke(token);
+									} catch (ReflectiveOperationException e) {
+										throw new RuntimeException(e);
+									}
+								});
+								t.start();
+								refreshThread[0] = t;
+								Thread.sleep(250); // old code closes the token while its directory is staged
+								return result;
+							}
+							if (src.equals(sourceRawDir) && dst.equals(targetRawDir)) {
+								throw new AccessDeniedException(dst.toString());
+							}
+						}
+					}
+					return invocation.callRealMethod();
+				})) {
+					assertThrows(AccessDeniedException.class, () -> Files.move(source, target, StandardCopyOption.REPLACE_EXISTING));
+					assertTrue(refreshThread[0] != null);
+					refreshThread[0].join(5000);
+					assertFalse(refreshThread[0].isAlive());
+				}
+			}
+			assertTrue(Files.isSymbolicLink(source));
+			assertEquals(sourceTarget, Files.readSymbolicLink(source));
+			assertTrue(Files.isRegularFile(target));
+			assertFalse(Files.exists(targetRawDir.resolve("contents.c9u")));
+		}
+	}
+
+	private static Object findUseToken(CryptoFileSystem fs, Path ciphertextFilePath) throws Exception {
+		var openCryptoFilesField = fs.getClass().getDeclaredField("openCryptoFiles");
+		openCryptoFilesField.setAccessible(true);
+		Object openCryptoFiles = openCryptoFilesField.get(fs);
+		var get = openCryptoFiles.getClass().getMethod("get", Path.class);
+		Object openFile = ((java.util.Optional<?>) get.invoke(openCryptoFiles, ciphertextFilePath)).orElseThrow();
+		var useTokenField = openFile.getClass().getDeclaredField("useToken");
+		useTokenField.setAccessible(true);
+		return useTokenField.get(openFile);
+	}
+
+	private static Path findContentsEntryDir(Path vault, Path excluded) throws java.io.IOException {
+		try (var paths = Files.walk(vault)) {
+			return paths.filter(p -> p.getFileName().toString().equals("contents.c9r"))
+					.map(Path::getParent)
+					.filter(p -> !p.equals(excluded))
+					.findFirst()
+					.orElseThrow();
 		}
 	}
 

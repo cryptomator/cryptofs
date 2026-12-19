@@ -135,6 +135,12 @@ public final class RealUseToken implements UseToken {
 
 	}
 
+	@Override
+	public Runnable suspendRefresh() {
+		fileCreationSync.lock();
+		return fileCreationSync::unlock;
+	}
+
 	void refresh() {
 		fileCreationSync.lock();
 		try {

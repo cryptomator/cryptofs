@@ -645,31 +645,38 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 			}
 			Path targetRawPath = ciphertextTarget.getRawPath();
 			Path stagedTarget = null;
-			if (replaceExisting && !existsNoFollow(ciphertextTarget.getDirFilePath())) {
-				boolean targetExists = existsNoFollow(targetRawPath);
-				if (targetExists) {
-					assertSourceMoveAccessible(ciphertextSource.getRawPath());
-					assertDestinationMoveAccessible(targetRawPath);
-					// Stage the existing target under a short sibling name so a failed move can restore it.
-					stagedTarget = targetRawPath.resolveSibling(Constants.STAGED_FILE_PREFIX + UUID.randomUUID());
-					Files.move(targetRawPath, stagedTarget);
-				}
-			}
+			Runnable resumeTargetTokenRefresh = () -> {};
 			try {
-				if (stagedTarget != null && isCiphertextDirectoryNode(stagedTarget)) {
-					// Another thread created a directory after the marker probe: restore it instead of replacing it.
-					throw new DirectoryNotEmptyException(cleartextTarget.toString());
-				}
-				Files.move(ciphertextSource.getRawPath(), targetRawPath, options);
-			} catch (IOException | RuntimeException e) {
-				if (stagedTarget != null) {
-					try {
-						restoreStagedTarget(stagedTarget, targetRawPath);
-					} catch (IOException restoreException) {
-						e.addSuppressed(restoreException);
+				if (replaceExisting && !existsNoFollow(ciphertextTarget.getDirFilePath())) {
+					boolean targetExists = existsNoFollow(targetRawPath);
+					if (targetExists) {
+						assertSourceMoveAccessible(ciphertextSource.getRawPath());
+						assertDestinationMoveAccessible(targetRawPath);
+						// Stage the existing target under a short sibling name so a failed move can restore it.
+						stagedTarget = targetRawPath.resolveSibling(Constants.STAGED_FILE_PREFIX + UUID.randomUUID());
+						// A shortened file's in-use marker moves with its directory; keep refresh from closing it while staged.
+						resumeTargetTokenRefresh = openCryptoFiles.suspendUseTokenRefresh(ciphertextTarget.getFilePath());
+						Files.move(targetRawPath, stagedTarget);
 					}
 				}
-				throw e;
+				try {
+					if (stagedTarget != null && isCiphertextDirectoryNode(stagedTarget)) {
+						// Another thread created a directory after the marker probe: restore it instead of replacing it.
+						throw new DirectoryNotEmptyException(cleartextTarget.toString());
+					}
+					Files.move(ciphertextSource.getRawPath(), targetRawPath, options);
+				} catch (IOException | RuntimeException e) {
+					if (stagedTarget != null) {
+						try {
+							restoreStagedTarget(stagedTarget, targetRawPath);
+						} catch (IOException restoreException) {
+							e.addSuppressed(restoreException);
+						}
+					}
+					throw e;
+				}
+			} finally {
+				resumeTargetTokenRefresh.run();
 			}
 			twoPhaseMove.commit();
 			if (ciphertextTarget.isShortened()) {
@@ -743,10 +750,7 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 		if (!Files.exists(sourceRawPath, LinkOption.NOFOLLOW_LINKS)) {
 			throw new NoSuchFileException(sourceRawPath.toString());
 		}
-		Path sourceParent = sourceRawPath.getParent();
-		if (sourceParent != null && !Files.isWritable(sourceParent)) {
-			throw new AccessDeniedException(sourceParent.toString());
-		}
+		// Access is decided by the provider in Files.move(); a writable source parent is not required on all platforms.
 	}
 
 	private static void assertDestinationMoveAccessible(Path targetRawPath) throws IOException {

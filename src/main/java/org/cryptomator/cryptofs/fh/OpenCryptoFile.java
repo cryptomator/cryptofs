@@ -322,6 +322,14 @@ public class OpenCryptoFile implements Closeable {
 	}
 
 	/**
+	 * Prevents the use token from refreshing until the returned action runs.
+	 */
+	public Runnable suspendUseTokenRefresh() {
+		UseToken token = useToken;
+		return token.suspendRefresh();
+	}
+
+	/**
 	 * Updates the current ciphertext file path, if it is not already set to null (i.e., the openCryptoFile is deleted)
 	 *
 	 * @param newFilePath new ciphertext path
