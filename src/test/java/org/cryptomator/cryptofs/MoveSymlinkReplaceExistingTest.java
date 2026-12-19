@@ -15,11 +15,13 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 
 import java.net.URI;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermissions;
 
 import static org.cryptomator.cryptofs.CryptoFileSystemProperties.cryptoFileSystemProperties;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -72,6 +74,67 @@ public class MoveSymlinkReplaceExistingTest {
 			Files.createSymbolicLink(target, targetTarget);
 
 			assertThrows(AtomicMoveNotSupportedException.class, () -> Files.move(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE));
+
+			assertTrue(Files.isSymbolicLink(source));
+			assertEquals(sourceTarget, Files.readSymbolicLink(source));
+			assertTrue(Files.isSymbolicLink(target));
+			assertEquals(targetTarget, Files.readSymbolicLink(target));
+		}
+	}
+
+
+	@Test
+	public void rejectReplacementWhenSourceIsNotWritable(@TempDir Path tmpDir) throws Exception {
+		Path vault = tmpDir.resolve("vault");
+		Files.createDirectories(vault);
+		MasterkeyLoader keyLoader = Mockito.mock(MasterkeyLoader.class);
+		Mockito.when(keyLoader.loadKey(Mockito.any())).thenAnswer(ignored -> new Masterkey(new byte[64]));
+		var properties = cryptoFileSystemProperties().withMasterkeyFilename("masterkey.cryptomator").withKeyLoader(keyLoader).build();
+		CryptoFileSystemProvider.initialize(vault, properties, URI.create("test:key"));
+
+		try (CryptoFileSystem fs = CryptoFileSystemProvider.newFileSystem(vault, properties)) {
+			Path source = fs.getPath("/source");
+			Path target = fs.getPath("/target");
+			Path sourceTarget = fs.getPath("/linkedBySource.txt");
+			Path targetTarget = fs.getPath("/linkedByTarget.txt");
+			Files.createSymbolicLink(source, sourceTarget);
+			Path sourceRawDir;
+			try (var paths = Files.walk(vault)) {
+				sourceRawDir = paths.filter(p -> p.getFileName().toString().equals("symlink.c9r")).findFirst().orElseThrow().getParent();
+			}
+			Files.createSymbolicLink(target, targetTarget);
+			Files.setPosixFilePermissions(sourceRawDir, PosixFilePermissions.fromString("r-xr-xr-x"));
+			try {
+				assertThrows(AccessDeniedException.class, () -> Files.move(source, target, StandardCopyOption.REPLACE_EXISTING));
+			} finally {
+				Files.setPosixFilePermissions(sourceRawDir, PosixFilePermissions.fromString("rwxr-xr-x"));
+			}
+
+			assertTrue(Files.isSymbolicLink(source));
+			assertEquals(sourceTarget, Files.readSymbolicLink(source));
+			assertTrue(Files.isSymbolicLink(target));
+			assertEquals(targetTarget, Files.readSymbolicLink(target));
+		}
+	}
+
+	@Test
+	public void rejectUnsupportedReplacementOptionBeforeDeletingTarget(@TempDir Path tmpDir) throws Exception {
+		Path vault = tmpDir.resolve("vault");
+		Files.createDirectories(vault);
+		MasterkeyLoader keyLoader = Mockito.mock(MasterkeyLoader.class);
+		Mockito.when(keyLoader.loadKey(Mockito.any())).thenAnswer(ignored -> new Masterkey(new byte[64]));
+		var properties = cryptoFileSystemProperties().withMasterkeyFilename("masterkey.cryptomator").withKeyLoader(keyLoader).build();
+		CryptoFileSystemProvider.initialize(vault, properties, URI.create("test:key"));
+
+		try (CryptoFileSystem fs = CryptoFileSystemProvider.newFileSystem(vault, properties)) {
+			Path source = fs.getPath("/source");
+			Path target = fs.getPath("/target");
+			Path sourceTarget = fs.getPath("/linkedBySource.txt");
+			Path targetTarget = fs.getPath("/linkedByTarget.txt");
+			Files.createSymbolicLink(source, sourceTarget);
+			Files.createSymbolicLink(target, targetTarget);
+
+			assertThrows(UnsupportedOperationException.class, () -> Files.move(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES));
 
 			assertTrue(Files.isSymbolicLink(source));
 			assertEquals(sourceTarget, Files.readSymbolicLink(source));

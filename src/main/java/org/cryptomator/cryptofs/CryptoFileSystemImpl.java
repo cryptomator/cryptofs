@@ -633,6 +633,7 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 			throw new AtomicMoveNotSupportedException(cleartextSource.toString(), cleartextTarget.toString(), "Replacing symlinks during move requires non-atomic status checks.");
 		}
 		if (replaceExisting) {
+			assertSupportedMoveOptions(options);
 			checkUsage(cleartextTarget, ciphertextTarget);
 		}
 		try (OpenCryptoFiles.TwoPhaseMove twoPhaseMove = openCryptoFiles.prepareMove(ciphertextSource.getSymlinkFilePath(), ciphertextTarget.getSymlinkFilePath(), cleartextTarget, replaceExisting, ciphertextTarget.getFilePath())) {
@@ -641,9 +642,13 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 			}
 			if (replaceExisting && !Files.exists(ciphertextTarget.getDirFilePath(), LinkOption.NOFOLLOW_LINKS)) {
 				Path targetRawPath = ciphertextTarget.getRawPath();
+				boolean targetExists = Files.exists(targetRawPath, LinkOption.NOFOLLOW_LINKS);
+				if (targetExists) {
+					assertSourceMoveAccessible(ciphertextSource.getRawPath());
+				}
 				if (Files.isDirectory(targetRawPath, LinkOption.NOFOLLOW_LINKS)) {
 					Files.walkFileTree(targetRawPath, DeletingFileVisitor.INSTANCE);
-				} else if (Files.exists(targetRawPath, LinkOption.NOFOLLOW_LINKS)) {
+				} else if (targetExists) {
 					Files.deleteIfExists(targetRawPath);
 				}
 			}
@@ -654,6 +659,26 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 			} else {
 				Files.deleteIfExists(ciphertextTarget.getInflatedNamePath()); // no longer needed if not shortened
 			}
+		}
+	}
+
+	private static void assertSupportedMoveOptions(CopyOption[] options) {
+		for (CopyOption option : options) {
+			if (option == null) {
+				throw new NullPointerException("options contains null");
+			}
+			if (option != StandardCopyOption.REPLACE_EXISTING && option != StandardCopyOption.ATOMIC_MOVE) {
+				throw new UnsupportedOperationException("Unsupported move option: " + option);
+			}
+		}
+	}
+
+	private static void assertSourceMoveAccessible(Path sourceRawPath) throws IOException {
+		if (!Files.exists(sourceRawPath, LinkOption.NOFOLLOW_LINKS)) {
+			throw new NoSuchFileException(sourceRawPath.toString());
+		}
+		if (!Files.isWritable(sourceRawPath)) {
+			throw new AccessDeniedException(sourceRawPath.toString());
 		}
 	}
 
