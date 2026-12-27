@@ -516,9 +516,14 @@ public class CiphertextWriteGuard {
 			write.run();
 			if (lastModifiedTime != null && ownFile) {
 				if (modificationTimeStep.isKnown()) {
-					FileTime onDisk = readTimeOrNull();
 					Instant set = lastModifiedTime.toInstant();
-					lastModified.set(onDisk != null ? modificationTimeStep.storedTime(set, onDisk.toInstant()) : modificationTimeStep.floor(set)); // after reading the time, so that a reader without the lock never gets one the file system did not store
+					Instant rounded = modificationTimeStep.floor(set);
+					timeBaseline = null; // so that a reader without the lock gets the time on disk instead of the rounded one, which the file system may not have stored
+					lastModified.set(rounded);
+					FileTime onDisk = readTimeOrNull();
+					if (onDisk != null) {
+						lastModified.compareAndSet(rounded, modificationTimeStep.storedTime(set, onDisk.toInstant())); // an edit made during the read keeps its own time
+					}
 					timeBaseline = onDisk;
 				} else {
 					lastModified.set(lastModifiedTime.toInstant()); // before reading the time, so that an edit made during that read keeps its own time. The read is a round trip on a network share

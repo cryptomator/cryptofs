@@ -544,12 +544,17 @@ public class CiphertextWriteGuardTest {
 			reported.add(inTest.reportedLastModifiedTime(stored));
 			return null;
 		}).when(observed).set(any());
+		doAnswer(invocation -> {
+			reported.add(inTest.reportedLastModifiedTime(stored));
+			return invocation.callRealMethod();
+		}).when(observed).compareAndSet(any(), any());
 		inTest = newGuard(observed, ModificationTimeStepTest.stepOf("FAT32"));
 
 		inTest.persistViewTimes(path, set, () -> Files.setLastModifiedTime(path, stored));
 		inTest.persistViewTimes(path, set, () -> Files.setLastModifiedTime(path, stored));
 
-		assertEquals(Collections.nCopies(4, stored), reported);
+		assertEquals(Collections.nCopies(6, stored), reported);
+		assertEquals(stored, inTest.reportedLastModifiedTime(stored));
 	}
 
 	@Test
@@ -591,9 +596,11 @@ public class CiphertextWriteGuardTest {
 		assertEquals(set, inTest.reportedLastModifiedTime(VIEW_TIME));
 	}
 
-	@Test
-	@DisplayName("on a file system without a known step, an edit while a time set through the view is read back keeps its own time")
-	void testEditDuringViewTimeKeepsItsTime() throws IOException {
+	@ParameterizedTest
+	@DisplayName("an edit while a time set through the view is read back keeps its own time")
+	@ValueSource(strings = {"ext4", "FAT32"})
+	void testEditDuringViewTimeKeepsItsTime(String fileStoreType) throws IOException {
+		inTest = newGuard(ModificationTimeStepTest.stepOf(fileStoreType));
 		var editTime = Instant.ofEpochMilli(2000);
 		try (var files = mockStatic(Files.class, CALLS_REAL_METHODS)) {
 			files.when(() -> Files.getLastModifiedTime(path)).thenAnswer(_ -> {
