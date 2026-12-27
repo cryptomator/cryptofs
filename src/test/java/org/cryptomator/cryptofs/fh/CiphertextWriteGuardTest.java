@@ -26,7 +26,10 @@ import java.nio.file.attribute.FileTime;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -56,6 +59,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -114,7 +118,15 @@ public class CiphertextWriteGuardTest {
 	}
 
 	private CiphertextWriteGuard newGuard() {
-		return new CiphertextWriteGuard(cryptor, chunkIO, headerHolder, fileSize, lastModified, eventConsumer, currentPath, new AtomicReference<CryptoPath>());
+		return newGuard(new ModificationTimeStep(Optional.empty()));
+	}
+
+	private CiphertextWriteGuard newGuard(ModificationTimeStep modificationTimeStep) {
+		return newGuard(lastModified, modificationTimeStep);
+	}
+
+	private CiphertextWriteGuard newGuard(AtomicReference<Instant> lastModified, ModificationTimeStep modificationTimeStep) {
+		return new CiphertextWriteGuard(cryptor, chunkIO, headerHolder, fileSize, lastModified, eventConsumer, currentPath, new AtomicReference<CryptoPath>(), modificationTimeStep);
 	}
 
 	private byte[] filled(int value) {
@@ -493,6 +505,106 @@ public class CiphertextWriteGuardTest {
 
 		assertEquals("fail", failure.getMessage());
 		assertEquals(Instant.ofEpochMilli(1), lastModified.get());
+	}
+
+	@Test
+	@DisplayName("on a file system with a known step, a time set through the view becomes the file's own as it was stored")
+	void testViewTimeIsAdoptedAsStored() throws IOException {
+		inTest = newGuard(ModificationTimeStepTest.stepOf("FAT32"));
+		var set = FileTime.from(VIEW_TIME.toInstant().plusMillis(500));
+		var stored = FileTime.from(VIEW_TIME.toInstant().plusSeconds(1)); // Windows rounds up
+
+		inTest.persistViewTimes(path, set, () -> Files.setLastModifiedTime(path, stored));
+
+		assertEquals(stored, inTest.reportedLastModifiedTime(stored));
+	}
+
+	@Test
+	@DisplayName("on a file system with a known step, an unsaved edit after a time set through the view is reported")
+	void testEditAfterStoredViewTimeIsReported() throws IOException {
+		inTest = newGuard(ModificationTimeStepTest.stepOf("FAT32"));
+		var stored = FileTime.from(VIEW_TIME.toInstant().plusSeconds(1));
+		inTest.persistViewTimes(path, VIEW_TIME, () -> Files.setLastModifiedTime(path, stored));
+
+		lastModified.set(Instant.ofEpochMilli(2000)); // the time of the edit
+
+		assertEquals(FileTime.fromMillis(2000), inTest.reportedLastModifiedTime(stored));
+	}
+
+	@Test
+	@DisplayName("a reader sees the stored time while it gets adopted, also if the same time is set again")
+	void testStoredViewTimeIsReportedWhileAdopted() throws IOException {
+		var set = FileTime.from(VIEW_TIME.toInstant().plusMillis(500));
+		var stored = FileTime.from(VIEW_TIME.toInstant().plusSeconds(1));
+		var reported = new ArrayList<FileTime>();
+		var observed = spy(lastModified);
+		doAnswer(invocation -> {
+			reported.add(inTest.reportedLastModifiedTime(stored));
+			invocation.callRealMethod();
+			reported.add(inTest.reportedLastModifiedTime(stored));
+			return null;
+		}).when(observed).set(any());
+		inTest = newGuard(observed, ModificationTimeStepTest.stepOf("FAT32"));
+
+		inTest.persistViewTimes(path, set, () -> Files.setLastModifiedTime(path, stored));
+		inTest.persistViewTimes(path, set, () -> Files.setLastModifiedTime(path, stored));
+
+		assertEquals(Collections.nCopies(4, stored), reported);
+	}
+
+	@Test
+	@DisplayName("a time set through the view that the file system replaced while creating the file stays the file's own")
+	void testReplacedViewTimeIsKept() throws IOException {
+		channel.truncate(0);
+		inTest = newGuard(ModificationTimeStepTest.stepOf("exfat"));
+		inTest.persistViewTimes(path, VIEW_TIME, () -> Files.setLastModifiedTime(path, HEADER_TIME));
+
+		inTest.guardedHeaderWrite(channel, () -> {
+			writeRaw(0, new byte[headerSize]);
+			Files.setLastModifiedTime(path, HEADER_TIME);
+		});
+
+		assertEquals(VIEW_TIME, inTest.reportedLastModifiedTime(HEADER_TIME));
+		assertEquals(VIEW_TIME, persistedModifiedTime());
+	}
+
+	@Test
+	@DisplayName("on a file system with a known step, a time set through the view that can't be read back is rounded down")
+	void testViewTimeIsRoundedIfNotReadBack() throws IOException {
+		inTest = newGuard(ModificationTimeStepTest.stepOf("FAT32"));
+		try (var files = mockStatic(Files.class, CALLS_REAL_METHODS)) {
+			files.when(() -> Files.getLastModifiedTime(path)).thenThrow(new IOException("fail"));
+
+			inTest.persistViewTimes(path, VIEW_TIME, () -> {});
+		}
+
+		assertEquals(VIEW_TIME.toInstant().minusSeconds(1), lastModified.get());
+	}
+
+	@Test
+	@DisplayName("on a file system without a known step, a time set through the view becomes the file's own as it was set")
+	void testViewTimeIsAdoptedAsSet() throws IOException {
+		var set = FileTime.from(VIEW_TIME.toInstant().plusNanos(123));
+
+		inTest.persistViewTimes(path, set, () -> Files.setLastModifiedTime(path, VIEW_TIME));
+
+		assertEquals(set, inTest.reportedLastModifiedTime(VIEW_TIME));
+	}
+
+	@Test
+	@DisplayName("on a file system without a known step, an edit while a time set through the view is read back keeps its own time")
+	void testEditDuringViewTimeKeepsItsTime() throws IOException {
+		var editTime = Instant.ofEpochMilli(2000);
+		try (var files = mockStatic(Files.class, CALLS_REAL_METHODS)) {
+			files.when(() -> Files.getLastModifiedTime(path)).thenAnswer(_ -> {
+				lastModified.set(editTime);
+				return VIEW_TIME;
+			});
+
+			inTest.persistViewTimes(path, VIEW_TIME, () -> {});
+		}
+
+		assertEquals(editTime, lastModified.get());
 	}
 
 	@Test

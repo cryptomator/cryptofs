@@ -51,6 +51,7 @@ public class CiphertextWriteGuard {
 	private final Consumer<FilesystemEvent> eventConsumer;
 	private final AtomicReference<Path> currentPath;
 	private final AtomicReference<CryptoPath> currentCleartextPath;
+	private final ModificationTimeStep modificationTimeStep;
 
 	private final ReentrantLock lock = new ReentrantLock();
 	private final Map<Long, Fingerprint> baselines = new ConcurrentHashMap<>();
@@ -70,7 +71,7 @@ public class CiphertextWriteGuard {
 
 	@Inject
 	public CiphertextWriteGuard(Cryptor cryptor, ChunkIO ciphertext, FileHeaderHolder headerHolder, @OpenFileSize AtomicLong fileSize, @OpenFileModifiedDate AtomicReference<Instant> lastModified, Consumer<FilesystemEvent> eventConsumer, //
-								@CurrentOpenFilePath AtomicReference<Path> currentPath, @CurrentOpenFileCleartextPath AtomicReference<CryptoPath> currentCleartextPath) {
+								@CurrentOpenFilePath AtomicReference<Path> currentPath, @CurrentOpenFileCleartextPath AtomicReference<CryptoPath> currentCleartextPath, ModificationTimeStep modificationTimeStep) {
 		this.cryptor = cryptor;
 		this.ciphertext = ciphertext;
 		this.headerHolder = headerHolder;
@@ -79,6 +80,7 @@ public class CiphertextWriteGuard {
 		this.eventConsumer = eventConsumer;
 		this.currentPath = currentPath;
 		this.currentCleartextPath = currentCleartextPath;
+		this.modificationTimeStep = modificationTimeStep;
 	}
 
 	/**
@@ -502,6 +504,7 @@ public class CiphertextWriteGuard {
 
 	/**
 	 * Writes times set through an attribute view. A modification time written to this file's current ciphertext path becomes this file's own and doesn't count as a foreign change.
+	 * On a file system with a known {@link ModificationTimeStep}, it is adopted in that step, see {@link ModificationTimeStep#storedTime(Instant, Instant)}.
 	 *
 	 * @param target The ciphertext file the write goes to, resolved before calling this, as resolving may take other locks
 	 * @param lastModifiedTime The modification time the write sets, or <code>null</code>, which leaves the time baseline as it is
@@ -512,8 +515,15 @@ public class CiphertextWriteGuard {
 			boolean ownFile = OpenCryptoFiles.normalize(target).equals(currentPath.get()); // before the write, as a move of this file can complete during it
 			write.run();
 			if (lastModifiedTime != null && ownFile) {
-				lastModified.set(lastModifiedTime.toInstant());
-				timeBaseline = readTimeOrNull();
+				if (modificationTimeStep.isKnown()) {
+					FileTime onDisk = readTimeOrNull();
+					Instant set = lastModifiedTime.toInstant();
+					lastModified.set(onDisk != null ? modificationTimeStep.storedTime(set, onDisk.toInstant()) : modificationTimeStep.floor(set)); // after reading the time, so that a reader without the lock never gets one the file system did not store
+					timeBaseline = onDisk;
+				} else {
+					lastModified.set(lastModifiedTime.toInstant()); // before reading the time, so that an edit made during that read keeps its own time. The read is a round trip on a network share
+					timeBaseline = readTimeOrNull();
+				}
 				foreignTimeChange = false;
 				ownTimeWithheld = false;
 			}
