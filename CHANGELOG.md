@@ -10,10 +10,10 @@ Changes to prior versions can be found on the [GitHub release page](https://gith
 ## [Unreleased](https://github.com/cryptomator/cryptofs/compare/2.13.0...HEAD)
 
 ### Changed
-* The header of a new file is now written when the file is created instead of with its first write or on close, so creating a file fails right away if nothing can be written, e.g. on a full disk
+* The header of a new file is now written when the file is created instead of with its first write or on close, so creating a file fails right away if nothing can be written, e.g. on a full disk ([#405](https://github.com/cryptomator/cryptofs/pull/405))
 
 ### Fixed
-* Fixed data loss, outdated sizes and failing writes when a new file on an exFAT or FAT volume on macOS was opened again while it was still open. Such volumes change the file key of an empty file once it gets content, so that the open file was taken for one replaced outside of this file system (since 2.12.1)
+* Fixed data loss, outdated sizes and failing writes when a new file on an exFAT or FAT volume on macOS was opened again while it was still open. Such volumes change the file key of an empty file once it gets content, so that the open file was taken for one replaced outside of this file system (since 2.12.1) ([#405](https://github.com/cryptomator/cryptofs/pull/405))
 
 
 ## [2.13.0](https://github.com/cryptomator/cryptofs/releases/tag/2.13.0) - 2026-12-02
