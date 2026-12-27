@@ -45,13 +45,16 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
@@ -61,6 +64,7 @@ public class CiphertextWriteGuardTest {
 
 	private static final FileTime FOREIGN_TIME = FileTime.from(Instant.parse("2031-03-04T05:06:07Z"));
 	private static final FileTime VIEW_TIME = FileTime.from(Instant.parse("2029-01-02T03:04:05Z"));
+	private static final FileTime HEADER_TIME = FileTime.from(Instant.parse("2028-12-31T01:02:03Z")); // set by the file system for the header write
 	private static final FileTime CLOSE_TIME = FileTime.from(Instant.parse("2030-02-03T04:05:06Z"));
 
 	private final Cryptor cryptor = CryptorProvider.forScheme(CryptorProvider.Scheme.SIV_GCM).provide(new Masterkey(new byte[64]), new SecureRandom());
@@ -87,7 +91,6 @@ public class CiphertextWriteGuardTest {
 		currentPath = new AtomicReference<>(path);
 		headerHolder = new FileHeaderHolder(cryptor, currentPath);
 		headerHolder.createNew();
-		headerHolder.headerIsPersisted().set(true);
 		var header = new byte[headerSize];
 		headerHolder.getEncrypted().duplicate().rewind().get(header);
 		Files.write(path, header);
@@ -96,7 +99,7 @@ public class CiphertextWriteGuardTest {
 		writeRaw(chunkPosition(1), filled(2));
 		chunkIO.registerChannel(channel, true);
 		fileSize.set(2L * cleartextChunkSize);
-		inTest = new CiphertextWriteGuard(cryptor, chunkIO, headerHolder, fileSize, lastModified, eventConsumer, currentPath, new AtomicReference<CryptoPath>());
+		inTest = newGuard();
 		inTest.seedSize(channel.size());
 		inTest.beforeWrite(channel);
 		lastModified.set(Instant.ofEpochMilli(1)); // the time of the edit the admission was for
@@ -108,6 +111,10 @@ public class CiphertextWriteGuardTest {
 	void tearDown() throws IOException {
 		channel.close();
 		fileSystem.close();
+	}
+
+	private CiphertextWriteGuard newGuard() {
+		return new CiphertextWriteGuard(cryptor, chunkIO, headerHolder, fileSize, lastModified, eventConsumer, currentPath, new AtomicReference<CryptoPath>());
 	}
 
 	private byte[] filled(int value) {
@@ -199,23 +206,29 @@ public class CiphertextWriteGuardTest {
 	}
 
 	@Test
-	@DisplayName("a torn header write is no conflict and succeeds on retry")
-	void testTornHeaderRetries() throws IOException {
+	@DisplayName("a header write is refused if the new file already has content")
+	void testHeaderWriteOverForeignContent() throws IOException {
+		var before = Files.readAllBytes(path);
+
+		assertThrows(FileSystemException.class, () -> inTest.guardedHeaderWrite(channel, () -> writeRaw(0, new byte[headerSize])));
+
+		assertTrue(inTest.isConflicted());
+		assertArrayEquals(before, Files.readAllBytes(path));
+	}
+
+	@Test
+	@DisplayName("a failed header write doesn't clear the file, as another writer may have put content there")
+	void testFailedHeaderWriteLeavesContent() throws IOException {
 		channel.truncate(0);
-		inTest.seedSize(0);
-		headerHolder.headerIsPersisted().set(false);
-		var torn = headerHolder.getEncrypted().duplicate().rewind();
-		assertThrows(IOException.class, () -> inTest.guardedHeaderWrite(channel, torn, () -> {
-			channel.write(torn.duplicate().limit(10), 0);
-			torn.position(10);
-			throw new IOException("torn write");
+		var failure = new IOException("disk full");
+
+		var thrown = assertThrows(IOException.class, () -> inTest.guardedHeaderWrite(channel, () -> {
+			writeRaw(0, new byte[10]);
+			throw failure;
 		}));
 
-		var header = headerHolder.getEncrypted().duplicate().rewind();
-		inTest.guardedHeaderWrite(channel, header, () -> channel.write(header, 0));
-
-		assertFalse(inTest.isConflicted());
-		assertEquals(headerSize, channel.size());
+		assertSame(failure, thrown);
+		assertEquals(10, channel.size());
 	}
 
 	@Test
@@ -550,6 +563,40 @@ public class CiphertextWriteGuardTest {
 	}
 
 	@Test
+	@DisplayName("a time the file system sets while closing an unwritten new file is set back to the file's own")
+	void testCloseTimeOfUnwrittenNewFileIsOwn() throws IOException {
+		channel.truncate(0);
+		inTest = newGuard();
+		inTest.guardedHeaderWrite(channel, () -> {
+			writeRaw(0, new byte[headerSize]);
+			Files.setLastModifiedTime(path, HEADER_TIME);
+		});
+		assertEquals(HEADER_TIME, inTest.reportedLastModifiedTime(HEADER_TIME));
+
+		inTest.guardedClose(() -> Files.setLastModifiedTime(path, CLOSE_TIME));
+
+		assertEquals(HEADER_TIME, persistedModifiedTime());
+	}
+
+	@Test
+	@DisplayName("a time set through the view before the header of a new file is written stays the file's own, also after an admission without a change")
+	void testViewTimeBeforeHeaderWriteIsKept() throws IOException {
+		channel.truncate(0);
+		inTest = newGuard();
+		inTest.persistViewTimes(path, VIEW_TIME, () -> Files.setLastModifiedTime(path, VIEW_TIME));
+
+		inTest.guardedHeaderWrite(channel, () -> {
+			writeRaw(0, new byte[headerSize]);
+			Files.setLastModifiedTime(path, HEADER_TIME);
+		});
+		inTest.seedSize(headerSize);
+		inTest.beforeWrite(channel); // e.g. for TRUNCATE_EXISTING
+
+		assertEquals(VIEW_TIME, inTest.reportedLastModifiedTime(HEADER_TIME));
+		assertEquals(VIEW_TIME, persistedModifiedTime());
+	}
+
+	@Test
 	@DisplayName("a time the file system sets while closing a channel after the own time was persisted is set back to it")
 	void testCloseTimeAfterPersistedOwnTimeIsOwn() throws IOException {
 		save(0, 9);
@@ -666,7 +713,7 @@ public class CiphertextWriteGuardTest {
 	@Test
 	@DisplayName("before the file wrote, the reported modification time is the one on disk")
 	void testReportsTimeOnDiskBeforeWrite() throws IOException {
-		var unwritten = new CiphertextWriteGuard(cryptor, chunkIO, headerHolder, fileSize, lastModified, eventConsumer, currentPath, new AtomicReference<CryptoPath>());
+		var unwritten = newGuard();
 		var onDisk = Files.getLastModifiedTime(path);
 
 		assertEquals(onDisk, unwritten.reportedLastModifiedTime(onDisk));
@@ -675,7 +722,7 @@ public class CiphertextWriteGuardTest {
 	@Test
 	@DisplayName("an admission that changes nothing reports a time set outside of this file system since the open")
 	void testAdmissionWithoutChangeReportsForeignTime() throws IOException {
-		var unwritten = new CiphertextWriteGuard(cryptor, chunkIO, headerHolder, fileSize, lastModified, eventConsumer, currentPath, new AtomicReference<CryptoPath>());
+		var unwritten = newGuard();
 		Files.setLastModifiedTime(path, FOREIGN_TIME);
 
 		unwritten.beforeWrite(channel);
@@ -686,15 +733,52 @@ public class CiphertextWriteGuardTest {
 	@Test
 	@DisplayName("an admission after one whose time sample failed keeps the time an edit set in between")
 	void testAdmissionAfterFailedSampleKeepsEditTime() throws IOException {
-		var unwritten = new CiphertextWriteGuard(cryptor, chunkIO, headerHolder, fileSize, lastModified, eventConsumer, currentPath, new AtomicReference<CryptoPath>());
+		var unwritten = newGuard();
 		currentPath.set(null); // the time can't be read
 		unwritten.beforeWrite(channel);
+		unwritten.markUnsaved(0);
 		lastModified.set(Instant.ofEpochMilli(2)); // the time of the edit the admission was for
 		currentPath.set(path);
 
 		unwritten.beforeWrite(channel);
 
 		assertEquals(Instant.ofEpochMilli(2), lastModified.get());
+	}
+
+	@Test
+	@DisplayName("an admission after one that changed nothing and whose time sample failed takes over the time on disk")
+	void testAdmissionAfterFailedSampleWithoutChangeTakesOverTime() throws IOException {
+		var unwritten = newGuard();
+		currentPath.set(null); // the time can't be read
+		unwritten.beforeWrite(channel);
+		currentPath.set(path);
+		Files.setLastModifiedTime(path, FOREIGN_TIME);
+
+		unwritten.beforeWrite(channel);
+
+		assertEquals(FOREIGN_TIME.toInstant(), lastModified.get());
+	}
+
+	@Test
+	@DisplayName("a read during a save notices a foreign shrink below the saved size while the save still reads the time on disk")
+	void testForeignShrinkWhileSaveReadsTime() throws IOException {
+		long sizeBeforeSave = channel.size();
+		var readableSize = new AtomicLong(-1);
+		inTest.markUnsaved(3); // another chunk not saved yet
+		inTest.markUnsaved(2);
+
+		try (var files = mockStatic(Files.class, CALLS_REAL_METHODS)) {
+			files.when(() -> Files.getLastModifiedTime(path)).thenAnswer(invocation -> {
+				if (channel.size() > sizeBeforeSave) {
+					channel.truncate(sizeBeforeSave);
+					readableSize.set(inTest.readableSize(channel, 4L * cleartextChunkSize));
+				}
+				return invocation.callRealMethod();
+			});
+			save(2, 9);
+		}
+
+		assertEquals(2L * cleartextChunkSize, readableSize.get());
 	}
 
 	@Test

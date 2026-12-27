@@ -53,7 +53,10 @@ import java.util.stream.Stream;
 import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
 import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 import static java.nio.file.StandardOpenOption.APPEND;
+import static java.nio.file.StandardOpenOption.CREATE;
+import static java.nio.file.StandardOpenOption.CREATE_NEW;
 import static java.nio.file.StandardOpenOption.READ;
+import static java.nio.file.StandardOpenOption.TRUNCATE_EXISTING;
 import static java.nio.file.StandardOpenOption.WRITE;
 import static org.awaitility.Awaitility.await;
 import static org.cryptomator.cryptofs.CryptoFileSystemProperties.cryptoFileSystemProperties;
@@ -337,6 +340,52 @@ public class CryptoFileSystemProviderInMemoryIntegrationTest {
 				assertEquals(100_000, Files.size(a));
 				assertEquals(LONG_AGO, Files.getLastModifiedTime(a));
 			}
+		}
+	}
+
+	@Test
+	@DisplayName("The ciphertext of a new file is never empty while the file is open, as some file systems change the file key of an empty file once it gets content")
+	public void testNewFileHasHeaderWhileOpen() throws IOException {
+		try (var fs = setupCryptoFs(50, 100, false)) {
+			var file = fs.getPath("/a.txt");
+			try (var ch = FileChannel.open(file, CREATE_NEW, WRITE)) {
+				var ciphertext = ciphertextPath(fs, file);
+				assertEquals(HEADER_SIZE, Files.size(ciphertext));
+				ch.write(ByteBuffer.wrap(repeat('a', CHUNK)));
+				ch.truncate(0);
+				assertEquals(HEADER_SIZE, Files.size(ciphertext));
+			}
+			assertEquals(0, Files.readAllBytes(file).length);
+		}
+	}
+
+	@ParameterizedTest(name = "TRUNCATE_EXISTING: {0}")
+	@DisplayName("Writing to a new file reports and keeps the time of the write, even if its ciphertext's time was set externally after creating it")
+	@ValueSource(booleans = {true, false})
+	public void testWriteNewFileAfterExternalTouch(boolean truncateExisting) throws IOException {
+		try (var fs = setupCryptoFs(50, 100, false)) {
+			var file = fs.getPath("/a.txt");
+			FileTime timeOfWrite;
+			try (var ch = FileChannel.open(file, truncateExisting ? Set.of(CREATE, WRITE, TRUNCATE_EXISTING) : Set.of(CREATE_NEW, WRITE))) {
+				Files.setLastModifiedTime(ciphertextPath(fs, file), LONG_AGO);
+				ch.write(StandardCharsets.UTF_8.encode("abc"));
+				timeOfWrite = Files.getLastModifiedTime(file);
+				assertTrue(timeOfWrite.compareTo(LONG_AGO) > 0);
+			}
+			assertEquals(timeOfWrite, Files.getLastModifiedTime(file));
+		}
+	}
+
+	@Test
+	@DisplayName("Closing a new file that was only truncated while empty keeps a time its ciphertext got externally")
+	public void testCloseUnwrittenNewFileAfterExternalTouch() throws IOException {
+		try (var fs = setupCryptoFs(50, 100, false)) {
+			var file = fs.getPath("/a.txt");
+			try (var ch = FileChannel.open(file, CREATE_NEW, WRITE)) {
+				Files.setLastModifiedTime(ciphertextPath(fs, file), LONG_AGO);
+				ch.truncate(0);
+			}
+			assertEquals(LONG_AGO, Files.getLastModifiedTime(file));
 		}
 	}
 

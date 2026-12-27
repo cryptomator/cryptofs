@@ -11,7 +11,6 @@ import org.cryptomator.cryptofs.fh.ChunkCache;
 import org.cryptomator.cryptofs.fh.CiphertextFileKey;
 import org.cryptomator.cryptofs.fh.CiphertextWriteGuard;
 import org.cryptomator.cryptofs.fh.ExceptionsDuringWrite;
-import org.cryptomator.cryptofs.fh.FileHeaderHolder;
 import org.cryptomator.cryptofs.inuse.FileAlreadyInUseException;
 import org.cryptomator.cryptofs.inuse.InUseManager;
 import org.cryptomator.cryptofs.inuse.UseInfo;
@@ -65,7 +64,6 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -86,8 +84,6 @@ public class CleartextFileChannelTest {
 	private FileHeaderCryptor fileHeaderCryptor = mock(FileHeaderCryptor.class);
 	private FileContentCryptor fileContentCryptor = mock(FileContentCryptor.class);
 	private FileChannel ciphertextFileChannel = mock(FileChannel.class);
-	private FileHeaderHolder headerHolder = mock(FileHeaderHolder.class);
-	private AtomicBoolean headerIsPersisted = mock(AtomicBoolean.class);
 	private EffectiveOpenOptions options = mock(EffectiveOpenOptions.class);
 	private Path filePath = Mockito.mock(Path.class, "/foo/bar");
 	private AtomicReference<Path> currentFilePath = new AtomicReference<>(filePath);
@@ -117,10 +113,6 @@ public class CleartextFileChannelTest {
 		when(chunkCache.putChunk(anyLong(), any(), any())).thenAnswer(invocation -> new Chunk(invocation.getArgument(1), true, () -> {}));
 		when(bufferPool.getCleartextBuffer()).thenAnswer(invocation -> ByteBuffer.allocate(100));
 		when(fileHeaderCryptor.headerSize()).thenReturn(50);
-		when(headerHolder.headerIsPersisted()).thenReturn(headerIsPersisted);
-		when(headerIsPersisted.getAndSet(anyBoolean())).thenReturn(true);
-		when(headerHolder.getEncrypted()).thenReturn(ByteBuffer.allocate(50).asReadOnlyBuffer());
-		when(ciphertextFileChannel.write(any(ByteBuffer.class), anyLong())).thenAnswer(invocation -> writeAtMost(invocation.getArgument(0), Integer.MAX_VALUE));
 		when(fileContentCryptor.cleartextChunkSize()).thenReturn(100);
 		when(fileContentCryptor.ciphertextChunkSize()).thenReturn(110);
 		var fs = Mockito.mock(FileSystem.class);
@@ -129,10 +121,6 @@ public class CleartextFileChannelTest {
 		when(fsProvider.getFileAttributeView(filePath, BasicFileAttributeView.class)).thenReturn(attributeView);
 		when(readWriteLock.readLock()).thenReturn(readLock);
 		when(readWriteLock.writeLock()).thenReturn(writeLock);
-		doAnswer(invocation -> {
-			invocation.<RunnableThrowingException<IOException>>getArgument(2).run();
-			return null;
-		}).when(writeGuard).guardedHeaderWrite(any(), any(), any());
 		doAnswer(invocation -> {
 			invocation.<RunnableThrowingException<IOException>>getArgument(0).run();
 			return null;
@@ -144,18 +132,12 @@ public class CleartextFileChannelTest {
 			return null;
 		}).when(writeGuard).persistOwnTimes(anyBoolean(), any());
 
-		inTest = new CleartextFileChannel(ciphertextFileChannel, headerHolder, readWriteLock, cryptor, chunkCache, bufferPool, options, fileSize, lastModified, currentFilePath, writeGuard, exceptionsDuringWrite, closeListener, stats);
-	}
-
-	private static int writeAtMost(ByteBuffer src, int maxBytes) {
-		int n = Math.min(src.remaining(), maxBytes);
-		src.position(src.position() + n);
-		return n;
+		inTest = new CleartextFileChannel(ciphertextFileChannel, readWriteLock, cryptor, chunkCache, bufferPool, options, fileSize, lastModified, currentFilePath, writeGuard, exceptionsDuringWrite, closeListener, stats);
 	}
 
 	private CleartextFileChannel newChannelWithFileKey(Object capturedKey) {
 		ciphertextFileKey.capture(capturedKey);
-		return new CleartextFileChannel(ciphertextFileChannel, headerHolder, readWriteLock, cryptor, chunkCache, bufferPool, options, fileSize, lastModified, currentFilePath, currentCleartextPath, ciphertextFileKey, writeGuard, //
+		return new CleartextFileChannel(ciphertextFileChannel, readWriteLock, cryptor, chunkCache, bufferPool, options, fileSize, lastModified, currentFilePath, currentCleartextPath, ciphertextFileKey, writeGuard, //
 				exceptionsDuringWrite, closeListener, eventConsumer, stats, inUseManager);
 	}
 
@@ -605,7 +587,7 @@ public class CleartextFileChannelTest {
 			fileSize.set(5_000_000_100l); // initial cleartext size will be 5_000_000_100l
 			when(options.readable()).thenReturn(true);
 
-			inTest = new CleartextFileChannel(ciphertextFileChannel, headerHolder, readWriteLock, cryptor, chunkCache, bufferPool, options, fileSize, lastModified, currentFilePath, writeGuard, exceptionsDuringWrite, closeListener, stats);
+			inTest = new CleartextFileChannel(ciphertextFileChannel, readWriteLock, cryptor, chunkCache, bufferPool, options, fileSize, lastModified, currentFilePath, writeGuard, exceptionsDuringWrite, closeListener, stats);
 			ByteBuffer buf = ByteBuffer.allocate(10);
 
 			// A read from frist chunk:
@@ -770,80 +752,12 @@ public class CleartextFileChannelTest {
 		}
 
 		@Test
-		@DisplayName("write header if it isn't already written")
-		public void testWriteHeaderIfNeeded() throws IOException {
-			when(options.writable()).thenReturn(true);
-
-			when(headerIsPersisted.get()).thenReturn(false).thenReturn(true).thenReturn(true);
-
-			inTest.force(true);
-			inTest.force(true);
-			inTest.force(true);
-
-			Mockito.verify(ciphertextFileChannel, Mockito.times(1)).write(Mockito.any(), Mockito.eq(0l));
-		}
-
-		@Test
-		@DisplayName("If writing header fails, it is indicated as not persistent")
-		public void testWriteHeaderFailsResetsPersistenceState() throws IOException {
-			when(options.writable()).thenReturn(true);
-			when(headerIsPersisted.get()).thenReturn(false);
-			doNothing().when(headerIsPersisted).set(anyBoolean());
-			when(ciphertextFileChannel.write(any(), anyLong())).thenThrow(new IOException("writing failed"));
-
-			Assertions.assertThrows(IOException.class, () -> inTest.force(true));
-
-			Mockito.verify(ciphertextFileChannel, Mockito.times(1)).write(Mockito.any(), Mockito.eq(0l));
-			Mockito.verify(headerIsPersisted, Mockito.never()).set(anyBoolean());
-		}
-
-		@Test
-		@DisplayName("a short header write is continued until the header is complete")
-		public void testWriteHeaderCompletesShortWrites() throws IOException {
-			when(options.writable()).thenReturn(true);
-			when(headerIsPersisted.get()).thenReturn(false);
-			when(ciphertextFileChannel.write(any(ByteBuffer.class), anyLong())).thenAnswer(invocation -> writeAtMost(invocation.getArgument(0), 20));
-
-			inTest.force(false);
-
-			var ordering = inOrder(ciphertextFileChannel, headerIsPersisted);
-			ordering.verify(ciphertextFileChannel).write(any(ByteBuffer.class), eq(0L));
-			ordering.verify(ciphertextFileChannel).write(any(ByteBuffer.class), eq(20L));
-			ordering.verify(ciphertextFileChannel).write(any(ByteBuffer.class), eq(40L));
-			ordering.verify(headerIsPersisted).set(true);
-		}
-
-		@Test
-		@DisplayName("a header write without progress fails and leaves the header unpersisted")
-		public void testWriteHeaderWithoutProgressFails() throws IOException {
-			when(options.writable()).thenReturn(true);
-			when(headerIsPersisted.get()).thenReturn(false);
-			when(ciphertextFileChannel.write(any(ByteBuffer.class), anyLong())).thenReturn(0);
-
-			Assertions.assertThrows(IOException.class, () -> inTest.force(false));
-
-			verify(headerIsPersisted, never()).set(anyBoolean());
-		}
-
-		@Test
-		@DisplayName("don't write header if it is already written")
-		public void testDontRewriteHeader() throws IOException {
-			when(options.writable()).thenReturn(true);
-			when(headerIsPersisted.get()).thenReturn(true);
-			inTest = new CleartextFileChannel(ciphertextFileChannel, headerHolder, readWriteLock, cryptor, chunkCache, bufferPool, options, fileSize, lastModified, currentFilePath, writeGuard, exceptionsDuringWrite, closeListener, stats);
-
-			inTest.force(true);
-
-			Mockito.verify(ciphertextFileChannel, Mockito.never()).write(Mockito.any(), Mockito.eq(0l));
-		}
-
-		@Test
 		@DisplayName("write fails and emits event if file is now in-use by others")
 		public void testWriteFailsOnExternalInUse() throws IOException {
 			when(options.writable()).thenReturn(true);
 			when(inUseManager.isInUseByOthers(filePath)).thenReturn(true);
 			when(inUseManager.getUseInfo(filePath)).thenReturn(java.util.Optional.of(new UseInfo("alice", Instant.now())));
-			var channel = new CleartextFileChannel(ciphertextFileChannel, headerHolder, readWriteLock, cryptor, chunkCache, bufferPool, options, fileSize, lastModified, currentFilePath, currentCleartextPath, new CiphertextFileKey(), writeGuard,
+			var channel = new CleartextFileChannel(ciphertextFileChannel, readWriteLock, cryptor, chunkCache, bufferPool, options, fileSize, lastModified, currentFilePath, currentCleartextPath, new CiphertextFileKey(), writeGuard,
 					exceptionsDuringWrite, closeListener, eventConsumer, stats, inUseManager);
 
 			Assertions.assertThrows(FileAlreadyInUseException.class, () -> channel.write(ByteBuffer.allocate(1), 0));

@@ -11,7 +11,6 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 @OpenFileScoped
@@ -23,7 +22,6 @@ public class FileHeaderHolder {
 	private final AtomicReference<Path> path;
 	private final AtomicReference<FileHeader> header = new AtomicReference<>();
 	private final AtomicReference<ByteBuffer> encryptedHeader = new AtomicReference<>();
-	private final AtomicBoolean isPersisted = new AtomicBoolean();
 
 	@Inject
 	public FileHeaderHolder(Cryptor cryptor, @CurrentOpenFilePath AtomicReference<Path> path) {
@@ -70,7 +68,6 @@ public class FileHeaderHolder {
 			FileHeader existingHeader = cryptor.fileHeaderCryptor().decryptHeader(existingHeaderBuf);
 			encryptedHeader.set(existingHeaderBuf.rewind().asReadOnlyBuffer()); //for consistency
 			header.set(existingHeader);
-			isPersisted.set(true);
 			return existingHeader;
 		} catch (IllegalArgumentException | CryptoException e) {
 			throw new HeaderDecryptionException(path.get(), e);
@@ -78,22 +75,14 @@ public class FileHeaderHolder {
 	}
 
 	/**
-	 * Checks whether the file of the given channel starts with this header, as far as its bytes are present.
-	 * A header that isn't persisted yet may be absent or partially written, but a persisted header must be complete.
+	 * Checks whether the file of the given channel starts with this header.
 	 *
 	 * @param ch File channel to an encrypted file
-	 * @return <code>false</code> if the file holds another header, or is shorter than a persisted header
+	 * @return <code>false</code> if the file holds another header, or is shorter than this one
 	 * @throws IOException if the file header cannot be read
 	 */
 	boolean isHeaderOf(FileChannel ch) throws IOException {
-		boolean persisted = isPersisted.get(); // sample before reading, as the header gets written before the flag is set
-		ByteBuffer actual = readHeaderBytes(ch);
-		if (persisted && actual.remaining() < cryptor.fileHeaderCryptor().headerSize()) {
-			return false;
-		}
-		ByteBuffer expected = getEncrypted().duplicate().rewind();
-		expected.limit(Math.min(expected.limit(), actual.remaining()));
-		return actual.equals(expected);
+		return readHeaderBytes(ch).equals(getEncrypted().duplicate().rewind());
 	}
 
 	private ByteBuffer readHeaderBytes(FileChannel ch) throws IOException {
@@ -103,10 +92,6 @@ public class FileHeaderHolder {
 			read = ch.read(buf, buf.position());
 		} while (read > 0 && buf.hasRemaining());
 		return buf.flip();
-	}
-
-	public AtomicBoolean headerIsPersisted() {
-		return isPersisted;
 	}
 
 }

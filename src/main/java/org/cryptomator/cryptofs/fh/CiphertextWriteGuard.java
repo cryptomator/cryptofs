@@ -64,7 +64,7 @@ public class CiphertextWriteGuard {
 	private boolean savedOnce; // guarded by lock
 	private boolean ownTimeWithheld; // guarded by lock
 	private boolean timeReadAtClose; // guarded by lock
-	private boolean changeAdmitted; // guarded by lock
+	private volatile boolean edited; // set without lock by the first chunk edit; a header write and a truncate don't set it, as they are on disk right away
 	private volatile FileTime timeBaseline; // written under lock, read without it when reporting the modification time
 	private boolean foreignTimeChange; // guarded by lock
 
@@ -173,17 +173,17 @@ public class CiphertextWriteGuard {
 	}
 
 	private void sampleTimeBaseline() {
-		if (timeBaseline == null) {
+		if (timeBaseline == null || !edited) { // again at each admission until the first edit, as a foreign touch before that edit must not suppress the edit's own time
 			Instant cachedLastModified = lastModified.get();
-			FileTime sampled = readTimeOrNull(); // sampled here, as a foreign touch between open and first write must not suppress that write's own time
-			if (sampled != null && !changeAdmitted) {
-				// Every own change is admitted first, so before the first admission the time is still the one taken over at open. A time set outside of this file system since then
-				// becomes this file's own, so that an admitted change is up to date. After a failed sample, an own change may have set the time since.
+			FileTime sampled = readTimeOrNull();
+			if (sampled != null && !edited && !sampled.equals(timeBaseline)) {
+				// Before the first edit, nothing unsaved depends on this file's own time, so a time set outside of this file system since the open or the last baseline replaces it.
+				// Otherwise this file would report an outdated time after an admission that changes nothing, e.g. for a truncate of an empty file.
+				// An edited file gets sampled again only after a failed read of the time, and keeps the time its edit set.
 				lastModified.compareAndSet(cachedLastModified, sampled.toInstant());
 			}
 			timeBaseline = sampled; // published after the time it may have taken over, so that a reader without the lock never pairs this baseline with the older time
 		}
-		changeAdmitted = true;
 	}
 
 	/**
@@ -258,6 +258,7 @@ public class CiphertextWriteGuard {
 	 */
 	public void markUnsaved(long chunkIndex) {
 		unsaved.add(chunkIndex);
+		edited = true;
 	}
 
 	/**
@@ -367,25 +368,24 @@ public class CiphertextWriteGuard {
 	}
 
 	/**
-	 * Writes the file header, if the ciphertext is still what this open file last saw.
+	 * Writes the header of a new file, if the file is still empty.
+	 * The modification time this leaves becomes this file's own, unless one was set through an attribute view in the meantime.
 	 *
-	 * @param header The header, whose position the write advances
 	 * @throws IOException If the write was refused or failed
 	 */
-	public void guardedHeaderWrite(FileChannel channel, ByteBuffer header, RunnableThrowingException<IOException> write) throws IOException {
+	void guardedHeaderWrite(FileChannel channel, RunnableThrowingException<IOException> write) throws IOException {
 		lock.lock();
 		try {
-			throwIfConflicted();
-			checkUnchanged(channel);
-			try {
-				write.run();
-			} catch (IOException | RuntimeException e) {
-				if (header.position() > 0) {
-					recordOwnChange(Math.max(expectedSize, header.position()));
-				}
-				throw e;
+			if (channel.size() != 0) {
+				throw conflict();
 			}
-			recordOwnChange(Math.max(expectedSize, cryptor.fileHeaderCryptor().headerSize()));
+			write.run();
+			FileTime written = readTimeOrNull();
+			if (written != null && timeBaseline == null) { // only a view sets a baseline before
+				lastModified.set(written.toInstant()); // before the baseline gets published, so that a reader without the lock never pairs it with the time from before the open
+			}
+			expectedSize = cryptor.fileHeaderCryptor().headerSize();
+			recordOwnTime(written);
 		} finally {
 			lock.unlock();
 		}
@@ -453,11 +453,15 @@ public class CiphertextWriteGuard {
 	}
 
 	private void recordOwnChange(long newExpectedSize) {
-		expectedSize = newExpectedSize;
+		expectedSize = newExpectedSize; // before reading the time, so that a reader without the lock soon notices a foreign shrink below this size
+		recordOwnTime(readTimeOrNull());
+	}
+
+	private void recordOwnTime(FileTime newTimeBaseline) {
 		ownChanges = true;
 		savedOnce = true;
 		ownTimeWithheld = false;
-		timeBaseline = readTimeOrNull();
+		timeBaseline = newTimeBaseline;
 		timeReadAtClose = false;
 	}
 
@@ -527,7 +531,7 @@ public class CiphertextWriteGuard {
 	 * @return This file's own time, which unsaved writes may have advanced, while the time on disk is the one this file last saw. Otherwise the time on disk, e.g. one set by another process
 	 */
 	FileTime reportedLastModifiedTime(FileTime onDisk) {
-		FileTime baseline = timeBaseline; // null until this file writes, so until then its time is the one on disk
+		FileTime baseline = timeBaseline; // null until this file writes or a view sets its time, so until then its time is the one on disk
 		return baseline != null && baseline.equals(onDisk) ? FileTime.from(lastModified.get()) : onDisk;
 	}
 
