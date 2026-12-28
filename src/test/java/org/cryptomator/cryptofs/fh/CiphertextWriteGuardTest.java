@@ -118,15 +118,15 @@ public class CiphertextWriteGuardTest {
 	}
 
 	private CiphertextWriteGuard newGuard() {
-		return newGuard(new ModificationTimeStep(Optional.empty()));
+		return newGuard(new ModificationTimeResolution(Optional.empty()));
 	}
 
-	private CiphertextWriteGuard newGuard(ModificationTimeStep modificationTimeStep) {
-		return newGuard(lastModified, modificationTimeStep);
+	private CiphertextWriteGuard newGuard(ModificationTimeResolution modificationTimeResolution) {
+		return newGuard(lastModified, modificationTimeResolution);
 	}
 
-	private CiphertextWriteGuard newGuard(AtomicReference<Instant> lastModified, ModificationTimeStep modificationTimeStep) {
-		return new CiphertextWriteGuard(cryptor, chunkIO, headerHolder, fileSize, lastModified, eventConsumer, currentPath, new AtomicReference<CryptoPath>(), modificationTimeStep);
+	private CiphertextWriteGuard newGuard(AtomicReference<Instant> lastModified, ModificationTimeResolution modificationTimeResolution) {
+		return new CiphertextWriteGuard(cryptor, chunkIO, headerHolder, fileSize, lastModified, eventConsumer, currentPath, new AtomicReference<CryptoPath>(), modificationTimeResolution);
 	}
 
 	private byte[] filled(int value) {
@@ -508,9 +508,9 @@ public class CiphertextWriteGuardTest {
 	}
 
 	@Test
-	@DisplayName("on a file system with a known step, a time set through the view becomes the file's own as it was stored")
+	@DisplayName("on a file system with a known resolution, a time set through the view becomes the file's own as it was stored")
 	void testViewTimeIsAdoptedAsStored() throws IOException {
-		inTest = newGuard(ModificationTimeStepTest.stepOf("FAT32"));
+		inTest = newGuard(ModificationTimeResolutionTest.resolutionOf("FAT32"));
 		var set = FileTime.from(VIEW_TIME.toInstant().plusMillis(500));
 		var stored = FileTime.from(VIEW_TIME.toInstant().plusSeconds(1)); // Windows rounds up
 
@@ -520,9 +520,9 @@ public class CiphertextWriteGuardTest {
 	}
 
 	@Test
-	@DisplayName("on a file system with a known step, an unsaved edit after a time set through the view is reported")
+	@DisplayName("on a file system with a known resolution, an unsaved edit after a time set through the view is reported")
 	void testEditAfterStoredViewTimeIsReported() throws IOException {
-		inTest = newGuard(ModificationTimeStepTest.stepOf("FAT32"));
+		inTest = newGuard(ModificationTimeResolutionTest.resolutionOf("FAT32"));
 		var stored = FileTime.from(VIEW_TIME.toInstant().plusSeconds(1));
 		inTest.persistViewTimes(path, VIEW_TIME, () -> Files.setLastModifiedTime(path, stored));
 
@@ -548,7 +548,7 @@ public class CiphertextWriteGuardTest {
 			reported.add(inTest.reportedLastModifiedTime(stored));
 			return invocation.callRealMethod();
 		}).when(observed).compareAndSet(any(), any());
-		inTest = newGuard(observed, ModificationTimeStepTest.stepOf("FAT32"));
+		inTest = newGuard(observed, ModificationTimeResolutionTest.resolutionOf("FAT32"));
 
 		inTest.persistViewTimes(path, set, () -> Files.setLastModifiedTime(path, stored));
 		inTest.persistViewTimes(path, set, () -> Files.setLastModifiedTime(path, stored));
@@ -561,7 +561,7 @@ public class CiphertextWriteGuardTest {
 	@DisplayName("a time set through the view that the file system replaced while creating the file stays the file's own")
 	void testReplacedViewTimeIsKept() throws IOException {
 		channel.truncate(0);
-		inTest = newGuard(ModificationTimeStepTest.stepOf("exfat"));
+		inTest = newGuard(ModificationTimeResolutionTest.resolutionOf("exfat"));
 		inTest.persistViewTimes(path, VIEW_TIME, () -> Files.setLastModifiedTime(path, HEADER_TIME));
 
 		inTest.guardedHeaderWrite(channel, () -> {
@@ -574,9 +574,9 @@ public class CiphertextWriteGuardTest {
 	}
 
 	@Test
-	@DisplayName("on a file system with a known step, a time set through the view that can't be read back is rounded down")
+	@DisplayName("on a file system with a known resolution, a time set through the view that can't be read back is rounded down")
 	void testViewTimeIsRoundedIfNotReadBack() throws IOException {
-		inTest = newGuard(ModificationTimeStepTest.stepOf("FAT32"));
+		inTest = newGuard(ModificationTimeResolutionTest.resolutionOf("FAT32"));
 		try (var files = mockStatic(Files.class, CALLS_REAL_METHODS)) {
 			files.when(() -> Files.getLastModifiedTime(path)).thenThrow(new IOException("fail"));
 
@@ -587,7 +587,7 @@ public class CiphertextWriteGuardTest {
 	}
 
 	@Test
-	@DisplayName("on a file system without a known step, a time set through the view becomes the file's own as it was set")
+	@DisplayName("on a file system without a known resolution, a time set through the view becomes the file's own as it was set")
 	void testViewTimeIsAdoptedAsSet() throws IOException {
 		var set = FileTime.from(VIEW_TIME.toInstant().plusNanos(123));
 
@@ -600,7 +600,7 @@ public class CiphertextWriteGuardTest {
 	@DisplayName("an edit while a time set through the view is read back keeps its own time")
 	@ValueSource(strings = {"ext4", "FAT32"})
 	void testEditDuringViewTimeKeepsItsTime(String fileStoreType) throws IOException {
-		inTest = newGuard(ModificationTimeStepTest.stepOf(fileStoreType));
+		inTest = newGuard(ModificationTimeResolutionTest.resolutionOf(fileStoreType));
 		var editTime = Instant.ofEpochMilli(2000);
 		try (var files = mockStatic(Files.class, CALLS_REAL_METHODS)) {
 			files.when(() -> Files.getLastModifiedTime(path)).thenAnswer(_ -> {

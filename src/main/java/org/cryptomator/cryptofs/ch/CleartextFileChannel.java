@@ -16,7 +16,7 @@ import org.cryptomator.cryptofs.fh.CiphertextWriteGuard;
 import org.cryptomator.cryptofs.fh.CurrentOpenFileCleartextPath;
 import org.cryptomator.cryptofs.fh.CurrentOpenFilePath;
 import org.cryptomator.cryptofs.fh.ExceptionsDuringWrite;
-import org.cryptomator.cryptofs.fh.ModificationTimeStep;
+import org.cryptomator.cryptofs.fh.ModificationTimeResolution;
 import org.cryptomator.cryptofs.fh.OpenFileModifiedDate;
 import org.cryptomator.cryptofs.fh.OpenFileSize;
 import org.cryptomator.cryptofs.inuse.FileAlreadyInUseException;
@@ -73,7 +73,7 @@ public class CleartextFileChannel extends AbstractFileChannel {
 	private final AtomicReference<CryptoPath> currentCleartextPath;
 	private final CiphertextFileKey ciphertextFileKey;
 	private final CiphertextWriteGuard writeGuard;
-	private final ModificationTimeStep modificationTimeStep;
+	private final ModificationTimeResolution modificationTimeResolution;
 
 	@Inject
 	public CleartextFileChannel(FileChannel ciphertextFileChannel, //
@@ -88,7 +88,7 @@ public class CleartextFileChannel extends AbstractFileChannel {
 								@CurrentOpenFileCleartextPath AtomicReference<CryptoPath> currentCleartextPath, //
 								CiphertextFileKey ciphertextFileKey, //
 								CiphertextWriteGuard writeGuard, //
-								ModificationTimeStep modificationTimeStep, //
+								ModificationTimeResolution modificationTimeResolution, //
 								ExceptionsDuringWrite exceptionsDuringWrite, //
 								Consumer<FileChannel> closeListener, //
 								Consumer<FilesystemEvent> eventConsumer, //
@@ -104,7 +104,7 @@ public class CleartextFileChannel extends AbstractFileChannel {
 		this.currentCleartextPath = currentCleartextPath;
 		this.ciphertextFileKey = ciphertextFileKey;
 		this.writeGuard = writeGuard;
-		this.modificationTimeStep = modificationTimeStep;
+		this.modificationTimeResolution = modificationTimeResolution;
 		this.fileSize = fileSize;
 		this.lastModified = lastModified;
 		this.exceptionsDuringWrite = exceptionsDuringWrite;
@@ -116,7 +116,7 @@ public class CleartextFileChannel extends AbstractFileChannel {
 			position = fileSize.get();
 		}
 		if (options.createNew() || options.create()) {
-			lastModified.compareAndSet(Instant.EPOCH, modificationTimeStep.now());
+			lastModified.compareAndSet(Instant.EPOCH, modificationTimeResolution.now());
 		}
 	}
 
@@ -134,7 +134,7 @@ public class CleartextFileChannel extends AbstractFileChannel {
 						 ExceptionsDuringWrite exceptionsDuringWrite, //
 						 Consumer<FileChannel> closeListener, //
 						 CryptoFileSystemStats stats) {
-		this(ciphertextFileChannel, readWriteLock, cryptor, chunkCache, bufferPool, options, fileSize, lastModified, currentPath, new AtomicReference<>(null), new CiphertextFileKey(), writeGuard, new ModificationTimeStep(Optional.empty()), exceptionsDuringWrite, closeListener, ignored -> {}, stats, new StubInUseManager());
+		this(ciphertextFileChannel, readWriteLock, cryptor, chunkCache, bufferPool, options, fileSize, lastModified, currentPath, new AtomicReference<>(null), new CiphertextFileKey(), writeGuard, new ModificationTimeResolution(Optional.empty()), exceptionsDuringWrite, closeListener, ignored -> {}, stats, new StubInUseManager());
 	}
 
 	@Override
@@ -317,7 +317,7 @@ public class CleartextFileChannel extends AbstractFileChannel {
 	private void markEdited(long chunkIndex, Chunk chunk) {
 		chunk.dirty().set(true);
 		writeGuard.markUnsaved(chunkIndex);
-		lastModified.set(modificationTimeStep.now()); // together with the edit, so that another channel's force can't save it and persist an older time
+		lastModified.set(modificationTimeResolution.now()); // together with the edit, so that another channel's force can't save it and persist an older time
 	}
 
 	private static void zero(ByteBuffer data, int from, int to) {
@@ -341,7 +341,7 @@ public class CleartextFileChannel extends AbstractFileChannel {
 			}
 			long ciphertextFileSize = cryptor.fileHeaderCryptor().headerSize() + cryptor.fileContentCryptor().ciphertextSize(newSize);
 			chunkCache.invalidateStale(); // make sure no chunks _after_ newSize exist that would otherwise be written during the next cache eviction
-			lastModified.set(modificationTimeStep.now()); // before the guard makes this change eligible for another channel's force to persist
+			lastModified.set(modificationTimeResolution.now()); // before the guard makes this change eligible for another channel's force to persist
 			writeGuard.guardedTruncate(ciphertextFileSize, ciphertextFileChannel);
 			position = min(newSize, position);
 			fileSize.set(newSize);

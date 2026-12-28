@@ -10,13 +10,13 @@ import java.util.Locale;
 import java.util.Optional;
 
 /**
- * The step in which the file system of the vault stores modification times.
- * An open file reports its own time in this step, so that the time doesn't change once the file is closed and the stored one shows up.
+ * The resolution at which the file system of the vault stores modification times.
+ * An open file reports its own time at this resolution, so that the time doesn't change once the file is closed and the stored one shows up.
  * <p>
- * On file systems whose step is not known here, times are left as they are.
+ * On file systems whose resolution is not known here, times are left as they are.
  */
 @CryptoFileSystemScoped
-public class ModificationTimeStep {
+public class ModificationTimeResolution {
 
 	private static final long NONE = 1;
 	private static final Instant AFTER_FIRST_DAY_OF_FAT = Instant.parse("1980-01-02T00:00:00Z"); // FAT and exFAT store times before 1980 as its start in local time, which can be up to a day later in UTC
@@ -24,7 +24,7 @@ public class ModificationTimeStep {
 	private final long nanos; // divides two seconds
 
 	@Inject
-	public ModificationTimeStep(Optional<FileStore> nativeFileStore) {
+	public ModificationTimeResolution(Optional<FileStore> nativeFileStore) {
 		var type = nativeFileStore.map(FileStore::type).orElse("").toLowerCase(Locale.ROOT);
 		this.nanos = switch (type) {
 			case "msdos", "vfat", "fat", "fat32" -> Duration.ofSeconds(2).toNanos();
@@ -42,7 +42,7 @@ public class ModificationTimeStep {
 	}
 
 	/**
-	 * @return The current time, rounded down to this step
+	 * @return The current time, rounded down to this resolution
 	 */
 	public Instant now() {
 		return floor(Instant.now());
@@ -50,7 +50,7 @@ public class ModificationTimeStep {
 
 	/**
 	 * Determines the time of a file after setting one.
-	 * The time on disk counts if the file system can have stored the set one as that, because it is less than one step away or the start of 1980.
+	 * The time on disk counts if the file system can have stored the set one as that, because it differs by less than the resolution or is the start of 1980.
 	 * Otherwise something replaced it, like exFAT on macOS, which can set the current time while a file is being created.
 	 *
 	 * @param onDisk The time read after setting one

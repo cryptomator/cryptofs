@@ -11,7 +11,7 @@ import org.cryptomator.cryptofs.fh.ChunkCache;
 import org.cryptomator.cryptofs.fh.CiphertextFileKey;
 import org.cryptomator.cryptofs.fh.CiphertextWriteGuard;
 import org.cryptomator.cryptofs.fh.ExceptionsDuringWrite;
-import org.cryptomator.cryptofs.fh.ModificationTimeStep;
+import org.cryptomator.cryptofs.fh.ModificationTimeResolution;
 import org.cryptomator.cryptofs.inuse.FileAlreadyInUseException;
 import org.cryptomator.cryptofs.inuse.InUseManager;
 import org.cryptomator.cryptofs.inuse.UseInfo;
@@ -76,7 +76,7 @@ import static org.mockito.Mockito.when;
 
 public class CleartextFileChannelTest {
 
-	private static final Instant TIME_IN_STEP = Instant.parse("2026-12-27T13:10:58Z");
+	private static final Instant TIME_AT_RESOLUTION = Instant.parse("2026-12-27T13:10:58Z");
 
 	private ChunkCache chunkCache = mock(ChunkCache.class);
 	private BufferPool bufferPool = mock(BufferPool.class);
@@ -104,7 +104,7 @@ public class CleartextFileChannelTest {
 	private BasicFileAttributes ciphertextAttributes = mock(BasicFileAttributes.class);
 	private CiphertextFileKey ciphertextFileKey = new CiphertextFileKey();
 	private CiphertextWriteGuard writeGuard = mock(CiphertextWriteGuard.class);
-	private ModificationTimeStep modificationTimeStep = mock(ModificationTimeStep.class);
+	private ModificationTimeResolution modificationTimeResolution = mock(ModificationTimeResolution.class);
 
 	private CleartextFileChannel inTest;
 
@@ -141,7 +141,7 @@ public class CleartextFileChannelTest {
 
 	private CleartextFileChannel newChannelWithFileKey(Object capturedKey) {
 		ciphertextFileKey.capture(capturedKey);
-		return new CleartextFileChannel(ciphertextFileChannel, readWriteLock, cryptor, chunkCache, bufferPool, options, fileSize, lastModified, currentFilePath, currentCleartextPath, ciphertextFileKey, writeGuard, modificationTimeStep, //
+		return new CleartextFileChannel(ciphertextFileChannel, readWriteLock, cryptor, chunkCache, bufferPool, options, fileSize, lastModified, currentFilePath, currentCleartextPath, ciphertextFileKey, writeGuard, modificationTimeResolution, //
 				exceptionsDuringWrite, closeListener, eventConsumer, stats, inUseManager);
 	}
 
@@ -265,14 +265,14 @@ public class CleartextFileChannelTest {
 		}
 
 		@Test
-		@DisplayName("a truncate sets the modification time in the step of the file system")
-		public void testTruncateSetsTimeInStep() throws IOException {
+		@DisplayName("a truncate sets the modification time at the resolution of the file system")
+		public void testTruncateSetsTimeAtResolution() throws IOException {
 			when(options.writable()).thenReturn(true);
-			when(modificationTimeStep.now()).thenReturn(TIME_IN_STEP);
+			when(modificationTimeResolution.now()).thenReturn(TIME_AT_RESOLUTION);
 
 			newChannelWithFileKey(null).truncate(0); // to a chunk boundary, so that no chunk edit sets the time first
 
-			Assertions.assertEquals(TIME_IN_STEP, lastModified.get());
+			Assertions.assertEquals(TIME_AT_RESOLUTION, lastModified.get());
 		}
 
 	}
@@ -772,7 +772,7 @@ public class CleartextFileChannelTest {
 			when(options.writable()).thenReturn(true);
 			when(inUseManager.isInUseByOthers(filePath)).thenReturn(true);
 			when(inUseManager.getUseInfo(filePath)).thenReturn(java.util.Optional.of(new UseInfo("alice", Instant.now())));
-			var channel = new CleartextFileChannel(ciphertextFileChannel, readWriteLock, cryptor, chunkCache, bufferPool, options, fileSize, lastModified, currentFilePath, currentCleartextPath, new CiphertextFileKey(), writeGuard, modificationTimeStep,
+			var channel = new CleartextFileChannel(ciphertextFileChannel, readWriteLock, cryptor, chunkCache, bufferPool, options, fileSize, lastModified, currentFilePath, currentCleartextPath, new CiphertextFileKey(), writeGuard, modificationTimeResolution,
 					exceptionsDuringWrite, closeListener, eventConsumer, stats, inUseManager);
 
 			Assertions.assertThrows(FileAlreadyInUseException.class, () -> channel.write(ByteBuffer.allocate(1), 0));
@@ -846,14 +846,14 @@ public class CleartextFileChannelTest {
 		}
 
 		@Test
-		@DisplayName("a write sets the modification time in the step of the file system")
-		public void testWriteSetsTimeInStep() throws IOException {
+		@DisplayName("a write sets the modification time at the resolution of the file system")
+		public void testWriteSetsTimeAtResolution() throws IOException {
 			when(options.writable()).thenReturn(true);
-			when(modificationTimeStep.now()).thenReturn(TIME_IN_STEP);
+			when(modificationTimeResolution.now()).thenReturn(TIME_AT_RESOLUTION);
 
 			newChannelWithFileKey(null).write(ByteBuffer.allocate(1), 0);
 
-			Assertions.assertEquals(TIME_IN_STEP, lastModified.get());
+			Assertions.assertEquals(TIME_AT_RESOLUTION, lastModified.get());
 		}
 
 		@Test

@@ -14,7 +14,7 @@ Changes to prior versions can be found on the [GitHub release page](https://gith
 
 ### Fixed
 * Fixed data loss, outdated sizes and failing writes when a new file on an exFAT or FAT volume on macOS was opened again while it was still open. Such volumes change the file key of an empty file once it gets content, so that the open file was taken for one replaced outside of this file system (since 2.12.1) ([#405](https://github.com/cryptomator/cryptofs/pull/405))
-* Fixed the last-modified time of an open file stepping back once the file is closed on file systems that store times coarsely: exFAT, FAT and HFS+. An open file now reports its own time in the step of the file system ([#406](https://github.com/cryptomator/cryptofs/issues/406), [#407](https://github.com/cryptomator/cryptofs/pull/407))
+* Fixed the last-modified time of an open file stepping back once the file is closed on file systems that store times coarsely: exFAT, FAT and HFS+. An open file now reports its own time at the resolution of the file system ([#406](https://github.com/cryptomator/cryptofs/issues/406), [#407](https://github.com/cryptomator/cryptofs/pull/407))
 
 
 ## [2.13.0](https://github.com/cryptomator/cryptofs/releases/tag/2.13.0) - 2026-12-02
