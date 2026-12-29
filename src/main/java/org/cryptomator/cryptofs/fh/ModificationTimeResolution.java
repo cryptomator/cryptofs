@@ -18,27 +18,30 @@ import java.util.Optional;
 @CryptoFileSystemScoped
 public class ModificationTimeResolution {
 
-	private static final long NONE = 1;
-	private static final Instant AFTER_FIRST_DAY_OF_FAT = Instant.parse("1980-01-02T00:00:00Z"); // FAT and exFAT store times before 1980 as its start in local time, which can be up to a day later in UTC
+	// Used if the resolution of the file system is not known: an Instant can't be more precise than this, so rounding to it changes nothing
+	private static final Duration RESOLUTION_OF_INSTANT = Duration.ofNanos(1);
 
-	private final long nanos; // divides two seconds
+	// FAT and exFAT can't store times before 1980-01-01T00:00 local time and store that instead. In UTC, this can be up to a day later, depending on the time zone
+	private static final Instant END_OF_EARLIEST_FAT_DATE = Instant.parse("1980-01-02T00:00:00Z");
+
+	private final Duration resolution; // must divide two seconds evenly, see floor()
 
 	@Inject
 	public ModificationTimeResolution(Optional<FileStore> nativeFileStore) {
 		var type = nativeFileStore.map(FileStore::type).orElse("").toLowerCase(Locale.ROOT);
-		this.nanos = switch (type) {
-			case "msdos", "vfat", "fat", "fat32" -> Duration.ofSeconds(2).toNanos();
-			case "hfs", "hfsplus" -> Duration.ofSeconds(1).toNanos();
-			case "exfat" -> Duration.ofMillis(10).toNanos();
-			default -> NONE;
+		this.resolution = switch (type) {
+			case "msdos", "vfat", "fat", "fat32" -> Duration.ofSeconds(2);
+			case "hfs", "hfsplus" -> Duration.ofSeconds(1);
+			case "exfat" -> Duration.ofMillis(10);
+			default -> RESOLUTION_OF_INSTANT;
 		};
 	}
 
 	/**
-	 * @return Whether the file system is known to store modification times less precisely than they are set
+	 * @return Whether the resolution of the file system is known. If not, times are not rounded
 	 */
 	boolean isKnown() {
-		return nanos != NONE;
+		return !resolution.equals(RESOLUTION_OF_INSTANT);
 	}
 
 	/**
@@ -49,21 +52,34 @@ public class ModificationTimeResolution {
 	}
 
 	/**
-	 * Determines the time of a file after setting one.
-	 * The time on disk counts if the file system can have stored the set one as that, because it differs by less than the resolution or is the start of 1980.
-	 * Otherwise something replaced it, like exFAT on macOS, which can set the current time while a file is being created.
+	 * Determines which modification time a file has after setting one: the time on disk if it results from the set time, otherwise the set time.
 	 *
-	 * @param onDisk The time read after setting one
-	 * @return The time on disk, or the set one rounded down if it was replaced
+	 * @param set The time that was set
+	 * @param onDisk The time read from the file system afterwards
+	 * @return The time on disk, or the set time rounded down if something else replaced it on disk
 	 */
 	Instant storedTime(Instant set, Instant onDisk) {
-		boolean rounded = Duration.between(set, onDisk).abs().compareTo(Duration.ofNanos(nanos)) < 0; // in either direction, as Windows rounds up
-		return rounded || onDisk.isBefore(AFTER_FIRST_DAY_OF_FAT) ? onDisk : floor(set);
+		var difference = Duration.between(set, onDisk).abs(); // absolute, as Windows rounds up
+		boolean isRounded = difference.compareTo(resolution) < 0;
+		boolean isEarliestFatDate = onDisk.isBefore(END_OF_EARLIEST_FAT_DATE);
+		if (isRounded || isEarliestFatDate) {
+			return onDisk;
+		}
+		// The time on disk is unrelated to the set one. For example, exFAT on macOS can replace it with the current time while a file is being created
+		return floor(set);
 	}
 
+	/**
+	 * Rounds a time down to this resolution.
+	 *
+	 * @param time The time to round
+	 * @return The latest time not after the given one that the file system can store precisely, or the given time if the resolution is not known
+	 */
 	Instant floor(Instant time) {
-		long nanosIntoTwoSeconds = Math.floorMod(time.getEpochSecond(), 2) * Duration.ofSeconds(1).toNanos() + time.getNano();
-		return time.minusNanos(nanosIntoTwoSeconds % nanos);
+		// All resolutions divide two seconds evenly, so the position within the current two seconds is enough to round.
+		// The nanoseconds since 1970 would be simpler, but overflow a long in 2262.
+		long nanosIntoTwoSeconds = Math.floorMod(time.getEpochSecond(), 2) * Duration.ofSeconds(1).toNanos() + time.getNano(); // floorMod, as the seconds are negative before 1970
+		return time.minusNanos(nanosIntoTwoSeconds % resolution.toNanos());
 	}
 
 }
