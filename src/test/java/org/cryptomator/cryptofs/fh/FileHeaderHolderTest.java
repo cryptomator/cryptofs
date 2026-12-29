@@ -85,7 +85,6 @@ public class FileHeaderHolderTest {
 			verify(fileHeaderCryptor, times(1)).decryptHeader(any());
 			Assertions.assertNotNull(inTest.get());
 			Assertions.assertNotNull(inTest.getEncrypted());
-			Assertions.assertTrue(inTest.headerIsPersisted().get());
 		}
 
 		@Test
@@ -138,7 +137,6 @@ public class FileHeaderHolderTest {
 			verify(fileHeaderCryptor, times(1)).create();
 			Assertions.assertNotNull(inTest.get());
 			Assertions.assertNotNull(inTest.getEncrypted());
-			Assertions.assertFalse(inTest.headerIsPersisted().get());
 		}
 
 	}

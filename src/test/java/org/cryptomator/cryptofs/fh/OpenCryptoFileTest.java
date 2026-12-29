@@ -7,12 +7,12 @@ import org.cryptomator.cryptofs.EffectiveOpenOptions;
 import org.cryptomator.cryptofs.ReadonlyFlag;
 import org.cryptomator.cryptofs.ch.ChannelComponent;
 import org.cryptomator.cryptofs.ch.CleartextFileChannel;
+import org.cryptomator.cryptofs.common.RunnableThrowingException;
 import org.cryptomator.cryptofs.inuse.FileAlreadyInUseException;
 import org.cryptomator.cryptofs.inuse.InUseManager;
 import org.cryptomator.cryptofs.inuse.UseToken;
 import org.cryptomator.cryptolib.api.Cryptor;
 import org.cryptomator.cryptolib.api.CryptorProvider;
-import org.cryptomator.cryptolib.api.FileHeader;
 import org.cryptomator.cryptolib.api.FileHeaderCryptor;
 import org.cryptomator.cryptolib.api.Masterkey;
 import org.junit.jupiter.api.AfterAll;
@@ -28,6 +28,9 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -47,6 +50,7 @@ import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.EnumSet;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -59,6 +63,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -101,8 +106,13 @@ public class OpenCryptoFileTest {
 	}
 
 	@BeforeEach
-	public void beforeEach() {
+	public void beforeEach() throws IOException {
 		when(useToken.isClosed()).thenReturn(false);
+		when(headerHolder.getEncrypted()).thenReturn(ByteBuffer.allocate(0));
+		doAnswer(invocation -> {
+			invocation.<RunnableThrowingException<IOException>>getArgument(1).run();
+			return null;
+		}).when(writeGuard).guardedHeaderWrite(any(), any());
 	}
 
 	OpenCryptoFile getTestInstance(String filename) {
@@ -149,8 +159,6 @@ public class OpenCryptoFileTest {
 
 		EffectiveOpenOptions options = EffectiveOpenOptions.from(EnumSet.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE), readonlyFlag);
 		var cleartextChannel = mock(CleartextFileChannel.class);
-		var header = mock(FileHeader.class);
-		doReturn(header).when(headerHolder).get();
 		when(cryptor.fileHeaderCryptor()).thenReturn(fileHeaderCryptor);
 		when(fileHeaderCryptor.headerSize()).thenReturn(42);
 		when(openCryptoFileComponent.newChannelComponent()).thenReturn(channelComponentFactory);
@@ -172,8 +180,6 @@ public class OpenCryptoFileTest {
 
 		EffectiveOpenOptions options = EffectiveOpenOptions.from(EnumSet.of(StandardOpenOption.READ), readonlyFlag);
 		var cleartextChannel = mock(CleartextFileChannel.class);
-		var header = mock(FileHeader.class);
-		doReturn(header).when(headerHolder).get();
 		when(cryptor.fileHeaderCryptor()).thenReturn(fileHeaderCryptor);
 		when(fileHeaderCryptor.headerSize()).thenReturn(42);
 		when(openCryptoFileComponent.newChannelComponent()).thenReturn(channelComponentFactory);
@@ -194,8 +200,6 @@ public class OpenCryptoFileTest {
 
 		EffectiveOpenOptions options = EffectiveOpenOptions.from(EnumSet.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE), readonlyFlag);
 		var cleartextChannel = mock(CleartextFileChannel.class);
-		var header = mock(FileHeader.class);
-		doReturn(header).when(headerHolder).get();
 		when(cryptor.fileHeaderCryptor()).thenReturn(fileHeaderCryptor);
 		when(fileHeaderCryptor.headerSize()).thenReturn(42);
 		when(openCryptoFileComponent.newChannelComponent()).thenReturn(channelComponentFactory);
@@ -232,8 +236,6 @@ public class OpenCryptoFileTest {
 		UncheckedIOException expectedException = new UncheckedIOException(new IOException("fail!"));
 		EffectiveOpenOptions options = EffectiveOpenOptions.from(EnumSet.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE), readonlyFlag);
 		var cleartextChannel = mock(CleartextFileChannel.class);
-		var header = mock(FileHeader.class);
-		doReturn(header).when(headerHolder).get();
 		when(cryptor.fileHeaderCryptor()).thenReturn(fileHeaderCryptor);
 		when(fileHeaderCryptor.headerSize()).thenReturn(42);
 		when(openCryptoFileComponent.newChannelComponent()).thenReturn(channelComponentFactory);
@@ -299,8 +301,6 @@ public class OpenCryptoFileTest {
 
 		EffectiveOpenOptions options = EffectiveOpenOptions.from(EnumSet.of(StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING), readonlyFlag);
 		var cleartextChannel = mock(CleartextFileChannel.class);
-		var header = mock(FileHeader.class);
-		doReturn(header).when(headerHolder).get();
 		when(cryptor.fileHeaderCryptor()).thenReturn(fileHeaderCryptor);
 		when(fileHeaderCryptor.headerSize()).thenReturn(42);
 		when(openCryptoFileComponent.newChannelComponent()).thenReturn(channelComponentFactory);
@@ -346,69 +346,98 @@ public class OpenCryptoFileTest {
 		FileChannel cipherFileChannel = mock(FileChannel.class, "cipherFilechannel");
 		OpenCryptoFile inTest = new OpenCryptoFile(closeListener, cryptor, headerHolder, chunkIO, ciphertextFileKey, writeGuard, CURRENT_FILE_PATH, fileSize, CURRENT_CLEARTEXT_FILE_PATH, lastModified, openCryptoFileComponent, inUseManager);
 
-		@Test
-		@DisplayName("Skip file header init, if the file header already exists in memory")
-		public void testInitFileHeaderExisting() throws IOException {
-			var header = mock(FileHeader.class);
-			when(headerHolder.get()).thenReturn(header);
+		@BeforeEach
+		void setup() throws IOException {
+			when(headerHolder.getEncrypted()).thenReturn(ByteBuffer.allocate(50).asReadOnlyBuffer());
+			writeAtMost(Integer.MAX_VALUE);
+		}
 
-			inTest.initFileHeader(options, cipherFileChannel);
-
-			verify(headerHolder, never()).loadExisting(any());
-			verify(headerHolder, never()).createNew();
+		private void writeAtMost(int maxBytes) throws IOException {
+			when(cipherFileChannel.write(any(ByteBuffer.class), anyLong())).thenAnswer(invocation -> {
+				ByteBuffer src = invocation.getArgument(0);
+				int n = Math.min(src.remaining(), maxBytes);
+				src.position(src.position() + n);
+				return n;
+			});
 		}
 
 		@Test
-		@DisplayName("Load file header from file, if not present and neither create nor create_new set")
+		@DisplayName("Load file header from file, if neither create nor create_new set")
 		public void testInitFileHeaderLoad() throws IOException {
-			when(headerHolder.get()).thenThrow(new IllegalStateException("no Header set"));
 			when(options.createNew()).thenReturn(false);
 			when(options.create()).thenReturn(false);
 
-			inTest.initFileHeader(options, cipherFileChannel);
+			Assertions.assertFalse(inTest.initFileHeader(options, cipherFileChannel));
 
 			verify(headerHolder, times(1)).loadExisting(cipherFileChannel);
 			verify(headerHolder, never()).createNew();
+			verify(cipherFileChannel, never()).write(any(ByteBuffer.class), anyLong());
 		}
 
 		@Test
-		@DisplayName("Create new file header, if not present and create_new set")
+		@DisplayName("Create new file header, if create_new set")
 		public void testInitFileHeaderCreateNew() throws IOException {
-			when(headerHolder.get()).thenThrow(new IllegalStateException("no Header set"));
 			when(options.createNew()).thenReturn(true);
 
-			inTest.initFileHeader(options, cipherFileChannel);
+			Assertions.assertTrue(inTest.initFileHeader(options, cipherFileChannel));
 
 			verify(headerHolder, times(1)).createNew();
 			verify(headerHolder, never()).loadExisting(any());
+			verify(cipherFileChannel).write(any(ByteBuffer.class), eq(0L));
 		}
 
 		@Test
-		@DisplayName("Create new file header, if not present, create set and channel.size() == 0")
+		@DisplayName("Create new file header, if create set and channel.size() == 0")
 		public void testInitFileHeaderCreateAndSize0() throws IOException {
-			when(headerHolder.get()).thenThrow(new IllegalStateException("no Header set"));
 			when(options.createNew()).thenReturn(false);
 			when(options.create()).thenReturn(true);
 			when(cipherFileChannel.size()).thenReturn(0L);
 
-			inTest.initFileHeader(options, cipherFileChannel);
+			Assertions.assertTrue(inTest.initFileHeader(options, cipherFileChannel));
 
 			verify(headerHolder, times(1)).createNew();
 			verify(headerHolder, never()).loadExisting(any());
+			verify(cipherFileChannel).write(any(ByteBuffer.class), eq(0L));
 		}
 
 		@Test
 		@DisplayName("Load file header, if create is set but channel has size > 0")
 		public void testInitFileHeaderCreateAndSizeGreater0() throws IOException {
-			when(headerHolder.get()).thenThrow(new IllegalStateException("no Header set"));
 			when(options.createNew()).thenReturn(false);
 			when(options.create()).thenReturn(true);
 			when(cipherFileChannel.size()).thenReturn(42L);
 
-			inTest.initFileHeader(options, cipherFileChannel);
+			Assertions.assertFalse(inTest.initFileHeader(options, cipherFileChannel));
 
 			verify(headerHolder, times(1)).loadExisting(cipherFileChannel);
 			verify(headerHolder, never()).createNew();
+			verify(cipherFileChannel, never()).write(any(ByteBuffer.class), anyLong());
+		}
+
+		@Test
+		@DisplayName("Continue a short header write until the header is complete")
+		void testShortHeaderWrites() throws IOException {
+			when(options.createNew()).thenReturn(true);
+			writeAtMost(20);
+
+			inTest.initFileHeader(options, cipherFileChannel);
+
+			verify(cipherFileChannel).write(any(ByteBuffer.class), eq(0L));
+			verify(cipherFileChannel).write(any(ByteBuffer.class), eq(20L));
+			verify(cipherFileChannel).write(any(ByteBuffer.class), eq(40L));
+		}
+
+		@Test
+		@DisplayName("Fail a header write that stops making progress")
+		void testStalledHeaderWrite() throws IOException {
+			when(options.createNew()).thenReturn(true);
+			when(cipherFileChannel.write(any(ByteBuffer.class), eq(20L))).thenReturn(0);
+			when(cipherFileChannel.write(any(ByteBuffer.class), eq(0L))).thenAnswer(invocation -> {
+				invocation.<ByteBuffer>getArgument(0).position(20);
+				return 20;
+			});
+
+			Assertions.assertThrows(IOException.class, () -> inTest.initFileHeader(options, cipherFileChannel));
 		}
 	}
 
@@ -519,7 +548,6 @@ public class OpenCryptoFileTest {
 		private final FileSystemProvider provider = mock(FileSystemProvider.class);
 		private final FileChannel firstCiphertextChannel = mock(FileChannel.class, "first");
 		private final FileChannel candidate = mock(FileChannel.class, "candidate");
-		private final FileHeader header = mock(FileHeader.class);
 		private final CleartextFileChannel cleartextChannel = mock(CleartextFileChannel.class);
 		private final EffectiveOpenOptions options = mock(EffectiveOpenOptions.class);
 		private final EffectiveOpenOptions deleteOnCloseOptions = mock(EffectiveOpenOptions.class);
@@ -532,7 +560,6 @@ public class OpenCryptoFileTest {
 			when(path.getFileSystem()).thenReturn(fileSystem);
 			when(fileSystem.provider()).thenReturn(provider);
 			when(provider.newFileChannel(eq(path), any(), any(FileAttribute[].class))).thenReturn(firstCiphertextChannel, candidate);
-			when(headerHolder.get()).thenReturn(header);
 			when(openCryptoFileComponent.newChannelComponent()).thenReturn(channelComponentFactory);
 			when(channelComponentFactory.create(any(), any(), any())).thenReturn(channelComponent);
 			when(channelComponent.channel()).thenReturn(cleartextChannel);
@@ -633,6 +660,138 @@ public class OpenCryptoFileTest {
 			}
 
 			Assertions.assertFalse(ciphertextFileKey.matches(REPLACEMENT_KEY));
+		}
+
+		private void createFileWithKeyAfterHeaderWrite(Object keyAfterHeaderWrite) throws IOException {
+			createFileWithKeys("temporary key", keyAfterHeaderWrite);
+		}
+
+		private void createFileWithKeys(Object keyOfEmptyFile, Object keyAfterHeaderWrite) throws IOException {
+			var headerWritten = new AtomicBoolean();
+			doAnswer(_ -> {
+				headerWritten.set(true);
+				return null;
+			}).when(writeGuard).guardedHeaderWrite(any(), any());
+			when(firstCiphertextChannel.size()).thenReturn(0L);
+			var emptyFileAttributes = mock(BasicFileAttributes.class, "attributes of the empty file");
+			when(emptyFileAttributes.fileKey()).thenReturn(keyOfEmptyFile);
+			when(emptyFileAttributes.lastModifiedTime()).thenReturn(FIRST_MODIFIED);
+			when(firstAttributes.fileKey()).thenReturn(keyAfterHeaderWrite);
+			try (var fileKeys = mockStatic(CiphertextFileKey.class)) {
+				if (options.createNew()) {
+					fileKeys.when(() -> CiphertextFileKey.read(path)).thenThrow(new NoSuchFileException("joinedFile"));
+				} else {
+					fileKeys.when(() -> CiphertextFileKey.read(path)).thenReturn(keyOfEmptyFile);
+				}
+				fileKeys.when(() -> CiphertextFileKey.readAttributes(path)).thenAnswer(_ -> headerWritten.get() ? firstAttributes : emptyFileAttributes);
+				inTest.newFileChannel(options);
+			}
+		}
+
+		@ParameterizedTest(name = "CREATE_NEW: {0}")
+		@DisplayName("a first channel whose header write changes the file key captures the new one, if its header is at the path")
+		@ValueSource(booleans = {true, false})
+		void testNewFileCapturesKeyAfterHeaderWrite(boolean createNew) throws IOException {
+			when(options.createNew()).thenReturn(createNew);
+			when(options.create()).thenReturn(!createNew);
+
+			createFileWithKeyAfterHeaderWrite(FIRST_KEY);
+
+			verify(provider).newFileChannel(path, Set.of(StandardOpenOption.READ));
+			verify(headerHolder).isHeaderOf(candidate);
+			verify(candidate).close();
+			Assertions.assertTrue(ciphertextFileKey.matches(FIRST_KEY));
+			Assertions.assertFalse(ciphertextFileKey.matches("temporary key"));
+			Assertions.assertFalse(ciphertextFileKey.matches(REPLACEMENT_KEY));
+		}
+
+		@ParameterizedTest(name = "file key {0}")
+		@DisplayName("a first channel doesn't open the ciphertext again if its header write keeps the file key or if there are no file keys")
+		@NullSource
+		@ValueSource(strings = "stable key")
+		void testNewFileWithStableKey(String key) throws IOException {
+			when(options.createNew()).thenReturn(true);
+
+			createFileWithKeys(key, key);
+
+			verify(provider, times(1)).newFileChannel(eq(path), any(), any(FileAttribute[].class));
+			Assertions.assertEquals(key == null, ciphertextFileKey.matches(REPLACEMENT_KEY));
+		}
+
+		@Test
+		@DisplayName("a first channel whose header write changes the file key captures none if the header at the path can't be read")
+		void testNewFileWithUnreadableHeaderAtPath() throws IOException {
+			when(options.createNew()).thenReturn(true);
+			when(headerHolder.isHeaderOf(candidate)).thenThrow(new IOException("read failed"));
+
+			createFileWithKeyAfterHeaderWrite(FIRST_KEY);
+
+			verify(candidate).close();
+			Assertions.assertFalse(ciphertextFileKey.isCaptured());
+			Assertions.assertSame(path, inTest.getCurrentFilePath());
+		}
+
+		@ParameterizedTest(name = "DELETE_ON_CLOSE: {0}")
+		@DisplayName("a first channel detaches the open file if another file is at the path after writing the header, and doesn't retry with DELETE_ON_CLOSE")
+		@ValueSource(booleans = {true, false})
+		void testNewFileReplacedAfterHeaderWrite(boolean deleteOnClose) throws IOException {
+			when(options.createNew()).thenReturn(true);
+			when(options.deleteOnClose()).thenReturn(deleteOnClose);
+			when(headerHolder.isHeaderOf(candidate)).thenReturn(false);
+
+			var e = Assertions.assertThrows(CiphertextReplacedException.class, () -> createFileWithKeyAfterHeaderWrite(REPLACEMENT_KEY));
+
+			Assertions.assertEquals(!deleteOnClose, e.retryable());
+			assertDetachedAsReplaced();
+		}
+
+		@Test
+		@DisplayName("a first channel captures no key if the attributes can't be read after writing the header")
+		void testNewFileWithoutAttributesAfterHeaderWrite() throws IOException {
+			when(options.create()).thenReturn(true);
+			try (var fileKeys = mockStatic(CiphertextFileKey.class)) {
+				fileKeys.when(() -> CiphertextFileKey.read(path)).thenReturn(FIRST_KEY);
+				fileKeys.when(() -> CiphertextFileKey.readAttributes(path)).thenReturn(firstAttributes).thenThrow(new IOException("stat failed"));
+				inTest.newFileChannel(options);
+			}
+
+			verify(chunkIO).registerChannel(firstCiphertextChannel, false);
+			Assertions.assertFalse(ciphertextFileKey.isCaptured());
+			Assertions.assertSame(path, inTest.getCurrentFilePath());
+		}
+
+		@Test
+		@DisplayName("creating a file with DELETE_ON_CLOSE that got unlinked by the open ignores another file at the path")
+		void testUnlinkedNewFileIgnoresPath() throws IOException {
+			when(options.createNew()).thenReturn(true);
+			when(options.deleteOnClose()).thenReturn(true);
+			when(headerHolder.isHeaderOf(candidate)).thenReturn(false);
+			try (var fileKeys = mockStatic(CiphertextFileKey.class)) {
+				fileKeys.when(() -> CiphertextFileKey.read(path)).thenThrow(new NoSuchFileException("joinedFile"));
+				fileKeys.when(() -> CiphertextFileKey.readAttributes(path)).thenThrow(new NoSuchFileException("joinedFile")).thenReturn(replacementAttributes);
+
+				Assertions.assertSame(cleartextChannel, inTest.newFileChannel(options));
+			}
+		}
+
+		@Test
+		@DisplayName("a refused header write fails the open and closes the open file, without writing to the ciphertext")
+		void testFailedHeaderWriteClosesFile() throws IOException {
+			when(options.createNew()).thenReturn(true);
+			var failure = new IOException("refused");
+			doThrow(failure).when(writeGuard).guardedHeaderWrite(any(), any());
+
+			try (var fileKeys = mockStatic(CiphertextFileKey.class)) {
+				fileKeys.when(() -> CiphertextFileKey.read(path)).thenThrow(new NoSuchFileException("joinedFile"));
+				fileKeys.when(() -> CiphertextFileKey.readAttributes(path)).thenReturn(firstAttributes);
+				var thrown = Assertions.assertThrows(IOException.class, () -> inTest.newFileChannel(options));
+				Assertions.assertSame(failure, thrown);
+			}
+
+			verify(firstCiphertextChannel, never()).write(any(ByteBuffer.class), anyLong());
+			verify(firstCiphertextChannel).close();
+			verify(closeListener).close(path, inTest);
+			Assertions.assertThrows(OpenFileRetiredException.class, () -> inTest.newFileChannel(options));
 		}
 
 		@Test
@@ -861,7 +1020,6 @@ public class OpenCryptoFileTest {
 		@DisplayName("a created and written header on disk matches")
 		void testSameCreatedHeader() throws IOException {
 			realHeaderHolder.createNew();
-			realHeaderHolder.headerIsPersisted().set(true);
 
 			Assertions.assertTrue(inTest.verifySameCiphertext(null, serving(cachedHeader(), Integer.MAX_VALUE)));
 		}
@@ -875,24 +1033,8 @@ public class OpenCryptoFileTest {
 		}
 
 		@Test
-		@DisplayName("an empty file matches a header not written yet")
-		void testEmptyFileWithUnpersistedHeader() throws IOException {
-			realHeaderHolder.createNew();
-
-			Assertions.assertTrue(inTest.verifySameCiphertext(null, serving(new byte[0], Integer.MAX_VALUE)));
-		}
-
-		@Test
-		@DisplayName("another header doesn't match a header not written yet")
-		void testOtherHeaderWithUnpersistedHeader() throws IOException {
-			realHeaderHolder.createNew();
-
-			Assertions.assertFalse(inTest.verifySameCiphertext(null, serving(newEncryptedHeader(), Integer.MAX_VALUE)));
-		}
-
-		@Test
-		@DisplayName("a file shorter than a persisted header doesn't match")
-		void testShortFileWithPersistedHeader() throws IOException {
+		@DisplayName("a file shorter than the header doesn't match")
+		void testShortFile() throws IOException {
 			var header = newEncryptedHeader();
 			realHeaderHolder.loadExisting(serving(header, Integer.MAX_VALUE));
 
@@ -907,19 +1049,6 @@ public class OpenCryptoFileTest {
 			realHeaderHolder.loadExisting(serving(header, Integer.MAX_VALUE));
 
 			Assertions.assertTrue(inTest.verifySameCiphertext(null, serving(header, headerSize / 2 + 1)));
-		}
-
-		@Test
-		@DisplayName("an empty file matches a header that gets written while reading")
-		void testHeaderPersistedWhileReading() throws IOException {
-			realHeaderHolder.createNew();
-			FileChannel channel = mock(FileChannel.class);
-			when(channel.read(any(ByteBuffer.class), anyLong())).thenAnswer(invocation -> {
-				realHeaderHolder.headerIsPersisted().set(true);
-				return -1;
-			});
-
-			Assertions.assertTrue(inTest.verifySameCiphertext(null, channel));
 		}
 
 		@Test

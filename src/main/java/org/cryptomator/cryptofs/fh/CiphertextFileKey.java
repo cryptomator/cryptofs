@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * Used to recognize a ciphertext file that got replaced outside of this file system while the file is open.
  * <p>
  * File systems without file keys (e.g. on Windows) never capture one, so that every key {@link #matches(Object) matches}.
+ * The key of an empty file must not be kept, because it can change, see {@link OpenCryptoFile#initFileHeader}.
  */
 @OpenFileScoped
 public class CiphertextFileKey {

@@ -16,7 +16,6 @@ import org.cryptomator.cryptofs.fh.CiphertextWriteGuard;
 import org.cryptomator.cryptofs.fh.CurrentOpenFileCleartextPath;
 import org.cryptomator.cryptofs.fh.CurrentOpenFilePath;
 import org.cryptomator.cryptofs.fh.ExceptionsDuringWrite;
-import org.cryptomator.cryptofs.fh.FileHeaderHolder;
 import org.cryptomator.cryptofs.fh.OpenFileModifiedDate;
 import org.cryptomator.cryptofs.fh.OpenFileSize;
 import org.cryptomator.cryptofs.inuse.FileAlreadyInUseException;
@@ -57,7 +56,6 @@ public class CleartextFileChannel extends AbstractFileChannel {
 	private static final Logger LOG = LoggerFactory.getLogger(CleartextFileChannel.class);
 
 	private final FileChannel ciphertextFileChannel;
-	private final FileHeaderHolder fileHeaderHolder;
 	private final Cryptor cryptor;
 	private final ChunkCache chunkCache;
 	private final BufferPool bufferPool;
@@ -76,7 +74,6 @@ public class CleartextFileChannel extends AbstractFileChannel {
 
 	@Inject
 	public CleartextFileChannel(FileChannel ciphertextFileChannel, //
-								FileHeaderHolder fileHeaderHolder, //
 								ReadWriteLock readWriteLock, //
 								Cryptor cryptor, //
 								ChunkCache chunkCache, //
@@ -95,7 +92,6 @@ public class CleartextFileChannel extends AbstractFileChannel {
 								InUseManager inUseManager) {
 		super(readWriteLock);
 		this.ciphertextFileChannel = ciphertextFileChannel;
-		this.fileHeaderHolder = fileHeaderHolder;
 		this.cryptor = cryptor;
 		this.chunkCache = chunkCache;
 		this.bufferPool = bufferPool;
@@ -121,7 +117,6 @@ public class CleartextFileChannel extends AbstractFileChannel {
 
 	@VisibleForTesting
 	CleartextFileChannel(FileChannel ciphertextFileChannel, //
-						 FileHeaderHolder fileHeaderHolder, //
 						 ReadWriteLock readWriteLock, //
 						 Cryptor cryptor, //
 						 ChunkCache chunkCache, //
@@ -134,7 +129,7 @@ public class CleartextFileChannel extends AbstractFileChannel {
 						 ExceptionsDuringWrite exceptionsDuringWrite, //
 						 Consumer<FileChannel> closeListener, //
 						 CryptoFileSystemStats stats) {
-		this(ciphertextFileChannel, fileHeaderHolder, readWriteLock, cryptor, chunkCache, bufferPool, options, fileSize, lastModified, currentPath, new AtomicReference<>(null), new CiphertextFileKey(), writeGuard, exceptionsDuringWrite, closeListener, ignored -> {}, stats, new StubInUseManager());
+		this(ciphertextFileChannel, readWriteLock, cryptor, chunkCache, bufferPool, options, fileSize, lastModified, currentPath, new AtomicReference<>(null), new CiphertextFileKey(), writeGuard, exceptionsDuringWrite, closeListener, ignored -> {}, stats, new StubInUseManager());
 	}
 
 	@Override
@@ -246,8 +241,6 @@ public class CleartextFileChannel extends AbstractFileChannel {
 	private long writeLockedInternal(ByteSource src, long position) throws IOException {
 		Preconditions.checkArgument(position <= fileSize.get());
 
-		writeHeaderIfNeeded();
-
 		int cleartextChunkSize = cryptor.fileContentCryptor().cleartextChunkSize();
 		long written = 0;
 		while (src.hasRemaining()) {
@@ -328,22 +321,6 @@ public class CleartextFileChannel extends AbstractFileChannel {
 		}
 	}
 
-	private void writeHeaderIfNeeded() throws IOException {
-		if (fileHeaderHolder.headerIsPersisted().get()) {
-			return;
-		}
-		LOG.trace("{} - Writing file header.", this);
-		ByteBuffer header = fileHeaderHolder.getEncrypted().duplicate().rewind();
-		writeGuard.guardedHeaderWrite(ciphertextFileChannel, header, () -> {
-			while (header.hasRemaining()) { // a short write must not leave a torn header marked as persisted
-				if (ciphertextFileChannel.write(header, header.position()) <= 0) {
-					throw new IOException("Unable to make progress while writing file header");
-				}
-			}
-			fileHeaderHolder.headerIsPersisted().set(true);
-		});
-	}
-
 	@Override
 	protected void truncateLocked(long newSize) throws IOException {
 		Preconditions.checkArgument(newSize >= 0);
@@ -407,7 +384,6 @@ public class CleartextFileChannel extends AbstractFileChannel {
 	@VisibleForTesting
 	void flush() throws IOException {
 		if (isWritable()) {
-			writeHeaderIfNeeded();
 			chunkCache.flush();
 			writeGuard.throwIfConflicted();
 			exceptionsDuringWrite.throwIfPresent();

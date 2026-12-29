@@ -13,13 +13,16 @@ import org.slf4j.LoggerFactory;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -83,7 +86,7 @@ public class OpenCryptoFile implements Closeable {
 	 *
 	 * @param options The options to use to open the file channel. For the most part these will be passed through to the ciphertext channel. {@link java.nio.file.StandardOpenOption#TRUNCATE_EXISTING} is left to the caller, see {@link OpenCryptoFiles.OpenOperation#newFileChannel(org.cryptomator.cryptofs.CryptoPath, EffectiveOpenOptions, FileAttribute[])}.
 	 * @return A new file channel. Ideally used in a try-with-resource statement. If the channel is not properly closed, this OpenCryptoFile will stay open indefinite.
-	 * @throws IOException Also a {@link CiphertextReplacedException} if the ciphertext file at the path is no longer, or can't be confirmed to be, the one of this open file, or if this open file stopped saving because its ciphertext changed in place. In that case this open file has been detached like a deleted file.
+	 * @throws IOException Also a {@link CiphertextReplacedException} if the ciphertext file at the path is no longer the one of this open file, if a file key read before opening can't be confirmed afterwards, or if this open file stopped saving because its ciphertext changed in place. In that case this open file has been detached like a deleted file.
 	 * An {@link OpenFileRetiredException} if this open file has been closed.
 	 */
 	public synchronized FileChannel newFileChannel(EffectiveOpenOptions options, FileAttribute<?>... attrs) throws IOException {
@@ -115,9 +118,8 @@ public class OpenCryptoFile implements Closeable {
 				}
 			}
 			checkSameCiphertextAfterOpen(path, options, joining, attrsAfterOpen, unlinkedByOpen, ciphertextFileChannel);
-			initFileHeader(options, ciphertextFileChannel);
 			if (!joining) {
-				adoptAttributes(attrsAfterOpen, lastModifiedBeforeOpen);
+				initFileHeaderAndKey(path, options, attrsAfterOpen, unlinkedByOpen, lastModifiedBeforeOpen, ciphertextFileChannel);
 			}
 			initFileSize(ciphertextFileChannel);
 			cleartextFileChannel = component.newChannelComponent() //
@@ -181,6 +183,41 @@ public class OpenCryptoFile implements Closeable {
 		}
 	}
 
+	private void initFileHeaderAndKey(Path path, EffectiveOpenOptions options, BasicFileAttributes attrsAfterOpen, boolean unlinkedByOpen, Instant lastModifiedBeforeOpen, FileChannel ciphertextFileChannel) throws IOException {
+		boolean headerWritten = initFileHeader(options, ciphertextFileChannel);
+		if (!headerWritten) {
+			adoptAttributes(attrsAfterOpen, lastModifiedBeforeOpen);
+			return;
+		}
+		ciphertextFileKey.capture(null); // drops a key read before the header write, as the write may have changed it
+		if (!unlinkedByOpen) {
+			Object keyOfEmptyFile = attrsAfterOpen != null ? attrsAfterOpen.fileKey() : null;
+			adoptAttributes(readAttributesAfterHeaderWrite(path, options, keyOfEmptyFile), lastModifiedBeforeOpen);
+		}
+	}
+
+	private BasicFileAttributes readAttributesAfterHeaderWrite(Path path, EffectiveOpenOptions options, Object keyOfEmptyFile) throws CiphertextReplacedException {
+		BasicFileAttributes attrs;
+		boolean sameCiphertext;
+		try {
+			attrs = CiphertextFileKey.readAttributes(path);
+			sameCiphertext = Objects.equals(keyOfEmptyFile, attrs.fileKey()) || isHeaderAtPath(path); // the header write or a replacement may have changed the key, which only the header at the path tells apart
+		} catch (IOException e) {
+			LOG.debug("Failed to read file key of {}.", path, e);
+			return null;
+		}
+		if (!sameCiphertext) {
+			throw detachAsReplaced(path, !options.deleteOnClose());
+		}
+		return attrs;
+	}
+
+	private boolean isHeaderAtPath(Path path) throws IOException {
+		try (FileChannel fileAtPath = FileChannel.open(path, StandardOpenOption.READ)) {
+			return headerHolder.isHeaderOf(fileAtPath);
+		}
+	}
+
 	private void adoptAttributes(BasicFileAttributes attrsAfterOpen, Instant lastModifiedBeforeOpen) {
 		if (attrsAfterOpen != null) {
 			ciphertextFileKey.capture(attrsAfterOpen.fileKey());
@@ -222,21 +259,36 @@ public class OpenCryptoFile implements Closeable {
 		listener.close(path, this);
 	}
 
+	/**
+	 * Initializes the file header for the first channel.
+	 * <p>
+	 * The header of a new file gets written right away, because the file key identifies a file only once the file has content:
+	 * On exFAT and FAT volumes, macOS gives an empty file a temporary key, which changes with the first bytes written.
+	 *
+	 * @return <code>true</code> if a new header was written
+	 */
 	//visible for testing
-	void initFileHeader(EffectiveOpenOptions options, FileChannel ciphertextFileChannel) throws IOException {
-		try {
-			headerHolder.get();
-		} catch (IllegalStateException e) {
-			//first file channel to file
-			if (options.createNew() || (options.create() && ciphertextFileChannel.size() == 0)) {
-				//file did not exist, create new header
-				//file size will never be zero again, once the header is written because we retain on truncation the header
-				headerHolder.createNew();
-			} else {
-				//file must exist, load header from file
-				headerHolder.loadExisting(ciphertextFileChannel);
-			}
+	boolean initFileHeader(EffectiveOpenOptions options, FileChannel ciphertextFileChannel) throws IOException {
+		if (options.createNew() || (options.create() && ciphertextFileChannel.size() == 0)) {
+			//truncating keeps the header, so the ciphertext never is empty again
+			headerHolder.createNew();
+			writeHeader(ciphertextFileChannel);
+			return true;
+		} else {
+			headerHolder.loadExisting(ciphertextFileChannel);
+			return false;
 		}
+	}
+
+	private void writeHeader(FileChannel ciphertextFileChannel) throws IOException {
+		ByteBuffer header = headerHolder.getEncrypted().duplicate().rewind();
+		writeGuard.guardedHeaderWrite(ciphertextFileChannel, () -> {
+			while (header.hasRemaining()) {
+				if (ciphertextFileChannel.write(header, header.position()) <= 0) {
+					throw new IOException("Unable to make progress while writing file header");
+				}
+			}
+		});
 	}
 
 	private void closeQuietly(Closeable closeable) {
