@@ -66,7 +66,7 @@ class ModificationTimeResolutionTest {
 	}
 
 	@ParameterizedTest
-	@DisplayName("a set time was stored as the time on disk if that differs by less than the resolution or is the start of 1980")
+	@DisplayName("a set time was stored as the time on disk if that differs by less than the resolution or if FAT or exFAT raised it to the start of 1980")
 	@CsvSource({ //
 			"FAT32, 2026-12-27T13:10:59.500Z, 2026-12-27T13:10:58Z", // rounded down
 			"FAT32, 2026-12-27T13:10:58.001Z, 2026-12-27T13:11:00Z", // rounded up
@@ -86,6 +86,9 @@ class ModificationTimeResolutionTest {
 			"exfat, 2020-05-05T05:05:06.120Z, 2020-05-05T05:05:06.130Z, 2020-05-05T05:05:06.120Z", // the next storable time
 			"FAT32, 2020-05-05T05:05:06Z, 2020-05-05T05:05:04Z, 2020-05-05T05:05:06Z", // the previous storable time
 			"msdos, 1970-01-01T00:00:01Z, 2026-12-27T14:31:28Z, 1970-01-01T00:00:00Z", //
+			"exfat, 2020-05-05T05:05:06.123Z, 1980-01-01T00:00:00Z, 2020-05-05T05:05:06.120Z", // the set time isn't before 1980
+			"msdos, 1980-01-01T12:00:00Z, 1980-01-01T00:00:00Z, 1980-01-01T12:00:00Z", // FAT raises earlier times to the start of 1980, but doesn't lower later ones
+			"hfs, 1970-01-01T00:00:01.500Z, 1975-05-05T05:05:06Z, 1970-01-01T00:00:01Z", // HFS+ stores times before 1980
 	})
 	void testReplacedTime(String type, Instant set, Instant onDisk, Instant expected) {
 		assertEquals(expected, resolutionOf(type).storedTime(set, onDisk));

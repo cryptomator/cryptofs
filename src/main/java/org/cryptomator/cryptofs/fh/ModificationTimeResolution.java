@@ -25,6 +25,7 @@ public class ModificationTimeResolution {
 	private static final Instant END_OF_EARLIEST_FAT_DATE = Instant.parse("1980-01-02T00:00:00Z");
 
 	private final Duration resolution; // must divide two seconds evenly, see floor()
+	private final boolean isFat; // including exFAT
 
 	@Inject
 	public ModificationTimeResolution(Optional<FileStore> nativeFileStore) {
@@ -34,6 +35,10 @@ public class ModificationTimeResolution {
 			case "hfs", "hfsplus" -> Duration.ofSeconds(1);
 			case "exfat" -> Duration.ofMillis(10);
 			default -> RESOLUTION_OF_INSTANT;
+		};
+		this.isFat = switch (type) {
+			case "msdos", "vfat", "fat", "fat32", "exfat" -> true;
+			default -> false;
 		};
 	}
 
@@ -61,8 +66,8 @@ public class ModificationTimeResolution {
 	Instant storedTime(Instant set, Instant onDisk) {
 		var difference = Duration.between(set, onDisk).abs(); // absolute, as Windows rounds up
 		boolean isRounded = difference.compareTo(resolution) < 0;
-		boolean isEarliestFatDate = onDisk.isBefore(END_OF_EARLIEST_FAT_DATE);
-		if (isRounded || isEarliestFatDate) {
+		boolean isRaisedToEarliestFatDate = isFat && onDisk.isAfter(set) && onDisk.isBefore(END_OF_EARLIEST_FAT_DATE);
+		if (isRounded || isRaisedToEarliestFatDate) {
 			return onDisk;
 		}
 		// The time on disk is unrelated to the set one. For example, exFAT on macOS can replace it with the current time while a file is being created

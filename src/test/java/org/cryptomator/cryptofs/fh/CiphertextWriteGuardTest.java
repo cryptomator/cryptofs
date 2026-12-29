@@ -557,6 +557,30 @@ public class CiphertextWriteGuardTest {
 		assertEquals(stored, inTest.reportedLastModifiedTime(stored));
 	}
 
+	@ParameterizedTest
+	@DisplayName("a reader that loaded the baseline before a time is set through the view doesn't see that time rounded down")
+	@ValueSource(strings = {"2029-01-02T03:04:06Z", "2028-05-06T07:08:10Z"}) // the same time as stored now, and another one
+	void testStoredViewTimeIsReportedWithOldBaseline(Instant storedBefore) throws IOException {
+		var onDiskBefore = FileTime.from(storedBefore);
+		var stored = VIEW_TIME.toInstant().plusSeconds(1);
+		var observed = spy(lastModified);
+		inTest = newGuard(observed, ModificationTimeResolutionTest.resolutionOf("FAT32"));
+		inTest.persistViewTimes(path, onDiskBefore, () -> Files.setLastModifiedTime(path, onDiskBefore));
+		doAnswer(_ -> {
+			var seen = new AtomicReference<Instant>();
+			try (var files = mockStatic(Files.class, CALLS_REAL_METHODS)) {
+				files.when(() -> Files.getLastModifiedTime(path)).thenAnswer(_ -> {
+					seen.set(observed.getPlain()); // as get() is stubbed
+					return FileTime.from(stored); // a new object, like real file systems return
+				});
+				inTest.persistViewTimes(path, VIEW_TIME, () -> {});
+			}
+			return seen.get();
+		}).doCallRealMethod().when(observed).get();
+
+		assertEquals(FileTime.from(stored), inTest.reportedLastModifiedTime(onDiskBefore));
+	}
+
 	@Test
 	@DisplayName("a time set through the view that the file system replaced while creating the file stays the file's own")
 	void testReplacedViewTimeIsKept() throws IOException {
@@ -819,6 +843,24 @@ public class CiphertextWriteGuardTest {
 		var onDisk = Files.getLastModifiedTime(path);
 
 		assertEquals(FileTime.fromMillis(1), inTest.reportedLastModifiedTime(onDisk));
+	}
+
+	@Test
+	@DisplayName("a reader that loaded the baseline before a save sees the file's own time")
+	void testReportsOwnTimeWithBaselineFromBeforeSave() throws IOException {
+		Files.setLastModifiedTime(path, VIEW_TIME);
+		var observed = spy(lastModified);
+		inTest = newGuard(observed, new ModificationTimeResolution(Optional.empty()));
+		inTest.seedSize(channel.size());
+		inTest.beforeWrite(channel);
+		inTest.observe(0, ByteBuffer.wrap(filled(1)));
+		observed.set(Instant.ofEpochMilli(1)); // the time of the edit
+		doAnswer(invocation -> {
+			save(0, 9);
+			return invocation.callRealMethod();
+		}).doCallRealMethod().when(observed).get();
+
+		assertEquals(FileTime.fromMillis(1), inTest.reportedLastModifiedTime(VIEW_TIME));
 	}
 
 	@Test

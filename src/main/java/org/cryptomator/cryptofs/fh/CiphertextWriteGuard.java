@@ -547,7 +547,17 @@ public class CiphertextWriteGuard {
 	 */
 	FileTime reportedLastModifiedTime(FileTime onDisk) {
 		FileTime baseline = timeBaseline; // null until this file writes or a view sets its time, so until then its time is the one on disk
-		return baseline != null && baseline.equals(onDisk) ? FileTime.from(lastModified.get()) : onDisk;
+		if (baseline == null || !baseline.equals(onDisk)) {
+			return onDisk;
+		}
+		// While a time gets set through a view, this file's own time is provisional and the baseline cleared, so only an own time read under an unchanged baseline counts.
+		// The new baseline isn't compared with the time on disk again: after a save, that one is outdated, while the own time still applies.
+		Instant ownTime;
+		do {
+			baseline = timeBaseline;
+			ownTime = lastModified.get();
+		} while (baseline != timeBaseline); // by identity, as setting the same time again results in an equal baseline
+		return baseline != null ? FileTime.from(ownTime) : onDisk;
 	}
 
 	private FileTime readTimeOrNull() {
