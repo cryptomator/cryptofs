@@ -51,6 +51,7 @@ public class CiphertextWriteGuard {
 	private final Consumer<FilesystemEvent> eventConsumer;
 	private final AtomicReference<Path> currentPath;
 	private final AtomicReference<CryptoPath> currentCleartextPath;
+	private final ModificationTimeResolution modificationTimeResolution;
 
 	private final ReentrantLock lock = new ReentrantLock();
 	private final Map<Long, Fingerprint> baselines = new ConcurrentHashMap<>();
@@ -70,7 +71,7 @@ public class CiphertextWriteGuard {
 
 	@Inject
 	public CiphertextWriteGuard(Cryptor cryptor, ChunkIO ciphertext, FileHeaderHolder headerHolder, @OpenFileSize AtomicLong fileSize, @OpenFileModifiedDate AtomicReference<Instant> lastModified, Consumer<FilesystemEvent> eventConsumer, //
-								@CurrentOpenFilePath AtomicReference<Path> currentPath, @CurrentOpenFileCleartextPath AtomicReference<CryptoPath> currentCleartextPath) {
+								@CurrentOpenFilePath AtomicReference<Path> currentPath, @CurrentOpenFileCleartextPath AtomicReference<CryptoPath> currentCleartextPath, ModificationTimeResolution modificationTimeResolution) {
 		this.cryptor = cryptor;
 		this.ciphertext = ciphertext;
 		this.headerHolder = headerHolder;
@@ -79,6 +80,7 @@ public class CiphertextWriteGuard {
 		this.eventConsumer = eventConsumer;
 		this.currentPath = currentPath;
 		this.currentCleartextPath = currentCleartextPath;
+		this.modificationTimeResolution = modificationTimeResolution;
 	}
 
 	/**
@@ -502,6 +504,7 @@ public class CiphertextWriteGuard {
 
 	/**
 	 * Writes times set through an attribute view. A modification time written to this file's current ciphertext path becomes this file's own and doesn't count as a foreign change.
+	 * On a file system with a known {@link ModificationTimeResolution}, it is adopted at that resolution, see {@link ModificationTimeResolution#storedTime(Instant, Instant)}.
 	 *
 	 * @param target The ciphertext file the write goes to, resolved before calling this, as resolving may take other locks
 	 * @param lastModifiedTime The modification time the write sets, or <code>null</code>, which leaves the time baseline as it is
@@ -512,8 +515,20 @@ public class CiphertextWriteGuard {
 			boolean ownFile = OpenCryptoFiles.normalize(target).equals(currentPath.get()); // before the write, as a move of this file can complete during it
 			write.run();
 			if (lastModifiedTime != null && ownFile) {
-				lastModified.set(lastModifiedTime.toInstant());
-				timeBaseline = readTimeOrNull();
+				if (modificationTimeResolution.isKnown()) {
+					Instant set = lastModifiedTime.toInstant();
+					Instant rounded = modificationTimeResolution.floor(set);
+					timeBaseline = null; // so that a reader without the lock gets the time on disk instead of the rounded one, which the file system may not have stored
+					lastModified.set(rounded);
+					FileTime onDisk = readTimeOrNull();
+					if (onDisk != null) {
+						lastModified.compareAndSet(rounded, modificationTimeResolution.storedTime(set, onDisk.toInstant())); // an edit made during the read keeps its own time
+					}
+					timeBaseline = onDisk;
+				} else {
+					lastModified.set(lastModifiedTime.toInstant()); // before reading the time, so that an edit made during that read keeps its own time. The read is a round trip on a network share
+					timeBaseline = readTimeOrNull();
+				}
 				foreignTimeChange = false;
 				ownTimeWithheld = false;
 			}
@@ -532,7 +547,17 @@ public class CiphertextWriteGuard {
 	 */
 	FileTime reportedLastModifiedTime(FileTime onDisk) {
 		FileTime baseline = timeBaseline; // null until this file writes or a view sets its time, so until then its time is the one on disk
-		return baseline != null && baseline.equals(onDisk) ? FileTime.from(lastModified.get()) : onDisk;
+		if (baseline == null || !baseline.equals(onDisk)) {
+			return onDisk;
+		}
+		// While a time gets set through a view, this file's own time is provisional and the baseline cleared, so only an own time read under an unchanged baseline counts.
+		// The new baseline isn't compared with the time on disk again: after a save, that one is outdated, while the own time still applies.
+		Instant ownTime;
+		do {
+			baseline = timeBaseline;
+			ownTime = lastModified.get();
+		} while (baseline != timeBaseline); // by identity, as setting the same time again results in an equal baseline
+		return baseline != null ? FileTime.from(ownTime) : onDisk;
 	}
 
 	private FileTime readTimeOrNull() {
