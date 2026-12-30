@@ -2,6 +2,7 @@ package org.cryptomator.cryptofs.dir;
 
 import org.cryptomator.cryptofs.CryptoFileSystemScoped;
 import org.cryptomator.cryptofs.CryptoPath;
+import org.cryptomator.cryptofs.common.Constants;
 import org.cryptomator.cryptofs.common.DeletingFileVisitor;
 
 import jakarta.inject.Inject;
@@ -56,6 +57,10 @@ public class CiphertextDirectoryDeleter {
 		Set<Path> ciphertextFiles = ciphertextFiles(cleartextDir);
 		try (DirectoryStream<Path> stream = Files.newDirectoryStream(ciphertextDir, p -> !ciphertextFiles.contains(p))) {
 			for (Path path : stream) {
+				if (path.getFileName().toString().startsWith(Constants.STAGED_FILE_PREFIX)) {
+					// Keep staged replacement backups alive while a concurrent move can still restore or commit them.
+					continue;
+				}
 				result = SOME_FILES_DELETED;
 				Files.walkFileTree(path, DeletingFileVisitor.INSTANCE);
 			}

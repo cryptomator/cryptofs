@@ -15,6 +15,7 @@ import org.cryptomator.cryptofs.attr.AttributeViewProvider;
 import org.cryptomator.cryptofs.attr.AttributeViewType;
 import org.cryptomator.cryptofs.common.ArrayUtils;
 import org.cryptomator.cryptofs.common.CiphertextFileType;
+import org.cryptomator.cryptofs.common.Constants;
 import org.cryptomator.cryptofs.common.DeletingFileVisitor;
 import org.cryptomator.cryptofs.common.FinallyUtil;
 import org.cryptomator.cryptofs.dir.CiphertextDirectoryDeleter;
@@ -44,6 +45,7 @@ import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
+import java.nio.file.NotDirectoryException;
 import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.PathMatcher;
@@ -68,6 +70,7 @@ import java.util.EnumSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -629,14 +632,131 @@ class CryptoFileSystemImpl extends CryptoFileSystem {
 		CiphertextFilePath ciphertextSource = cryptoPathMapper.getCiphertextFilePath(cleartextSource);
 		CiphertextFilePath ciphertextTarget = cryptoPathMapper.getCiphertextFilePath(cleartextTarget);
 		boolean replaceExisting = ArrayUtils.contains(options, StandardCopyOption.REPLACE_EXISTING);
+		if (replaceExisting && ArrayUtils.contains(options, StandardCopyOption.ATOMIC_MOVE)) {
+			throw new AtomicMoveNotSupportedException(cleartextSource.toString(), cleartextTarget.toString(), "Replacing symlinks during move requires non-atomic status checks.");
+		}
+		if (replaceExisting) {
+			assertSupportedMoveOptions(options);
+			checkUsage(cleartextTarget, ciphertextTarget);
+		}
 		try (OpenCryptoFiles.TwoPhaseMove twoPhaseMove = openCryptoFiles.prepareMove(ciphertextSource.getSymlinkFilePath(), ciphertextTarget.getSymlinkFilePath(), cleartextTarget, replaceExisting, ciphertextTarget.getFilePath())) {
-			Files.move(ciphertextSource.getRawPath(), ciphertextTarget.getRawPath(), options);
+			if (cryptoPathMapper.getCiphertextFileType(cleartextSource) != CiphertextFileType.SYMLINK) {
+				throw new FileSystemException(cleartextSource.toString(), cleartextTarget.toString(), "Source is no longer a symbolic link.");
+			}
+			Path targetRawPath = ciphertextTarget.getRawPath();
+			Path stagedTarget = null;
+			Runnable resumeTargetTokenRefresh = () -> {};
+			try {
+				if (replaceExisting && !existsNoFollow(ciphertextTarget.getDirFilePath())) {
+					boolean targetExists = existsNoFollow(targetRawPath);
+					if (targetExists) {
+						assertSourceMoveAccessible(ciphertextSource.getRawPath());
+						assertDestinationMoveAccessible(targetRawPath);
+						// Stage the existing target under a short sibling name so a failed move can restore it.
+						stagedTarget = targetRawPath.resolveSibling(Constants.STAGED_FILE_PREFIX + UUID.randomUUID());
+						// A shortened file's in-use marker moves with its directory; keep refresh from closing it while staged.
+						resumeTargetTokenRefresh = openCryptoFiles.suspendUseTokenRefresh(ciphertextTarget.getFilePath());
+						Files.move(targetRawPath, stagedTarget);
+					}
+				}
+				try {
+					if (stagedTarget != null && isCiphertextDirectoryNode(stagedTarget)) {
+						// Another thread created a directory after the marker probe: restore it instead of replacing it.
+						throw new DirectoryNotEmptyException(cleartextTarget.toString());
+					}
+					Files.move(ciphertextSource.getRawPath(), targetRawPath, options);
+				} catch (IOException | RuntimeException e) {
+					if (stagedTarget != null) {
+						try {
+							restoreStagedTarget(stagedTarget, targetRawPath);
+						} catch (IOException restoreException) {
+							e.addSuppressed(restoreException);
+						}
+					}
+					throw e;
+				}
+			} finally {
+				resumeTargetTokenRefresh.run();
+			}
 			twoPhaseMove.commit();
 			if (ciphertextTarget.isShortened()) {
 				ciphertextTarget.persistLongFileName();
 			} else {
 				Files.deleteIfExists(ciphertextTarget.getInflatedNamePath()); // no longer needed if not shortened
 			}
+			if (stagedTarget != null) {
+				deleteCiphertextPath(stagedTarget);
+			}
+		}
+	}
+
+	private static boolean existsNoFollow(Path path) throws IOException {
+		try {
+			Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+			return true;
+		} catch (NoSuchFileException | NotDirectoryException e) {
+			return false;
+		}
+	}
+
+	private static boolean isCiphertextDirectoryNode(Path path) throws IOException {
+		try {
+			if (!Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).isDirectory()) {
+				return false;
+			}
+		} catch (NoSuchFileException | NotDirectoryException e) {
+			return false;
+		}
+		// Directory marker has precedence over symlink and shortened-file markers.
+		if (existsNoFollow(path.resolve(Constants.DIR_FILE_NAME))) {
+			return true;
+		}
+		boolean isSymlink = existsNoFollow(path.resolve(Constants.SYMLINK_FILE_NAME));
+		boolean isShortenedFile = existsNoFollow(path.resolve(Constants.CONTENTS_FILE_NAME));
+		return !isSymlink && !isShortenedFile;
+	}
+
+	private static void restoreStagedTarget(Path stagedTarget, Path targetRawPath) throws IOException {
+		if (Files.exists(targetRawPath, LinkOption.NOFOLLOW_LINKS)) {
+			// Another operation recreated the destination after we staged it; preserve it and keep the staged backup.
+			throw new FileAlreadyExistsException(targetRawPath.toString(), null, "Destination was recreated while replacing it");
+		}
+		Files.move(stagedTarget, targetRawPath);
+	}
+
+	private static void deleteCiphertextPath(Path path) throws IOException {
+		if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+			return;
+		}
+		if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+			Files.walkFileTree(path, DeletingFileVisitor.INSTANCE);
+		} else {
+			Files.deleteIfExists(path);
+		}
+	}
+
+	private static void assertSupportedMoveOptions(CopyOption[] options) {
+		for (CopyOption option : options) {
+			if (option == null) {
+				throw new NullPointerException("options contains null");
+			}
+			if (option != StandardCopyOption.REPLACE_EXISTING && option != StandardCopyOption.ATOMIC_MOVE && option != LinkOption.NOFOLLOW_LINKS) {
+				throw new UnsupportedOperationException("Unsupported move option: " + option);
+			}
+		}
+	}
+
+	private static void assertSourceMoveAccessible(Path sourceRawPath) throws IOException {
+		if (!Files.exists(sourceRawPath, LinkOption.NOFOLLOW_LINKS)) {
+			throw new NoSuchFileException(sourceRawPath.toString());
+		}
+		// Access is decided by the provider in Files.move(); a writable source parent is not required on all platforms.
+	}
+
+	private static void assertDestinationMoveAccessible(Path targetRawPath) throws IOException {
+		Path targetParent = targetRawPath.getParent();
+		if (targetParent != null && !Files.isWritable(targetParent)) {
+			throw new AccessDeniedException(targetParent.toString());
 		}
 	}
 

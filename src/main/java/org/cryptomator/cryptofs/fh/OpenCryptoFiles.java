@@ -125,6 +125,14 @@ public class OpenCryptoFiles implements Closeable {
 	}
 
 	/**
+	 * Prevents scheduled refresh of the in-use token of an open file at the given path until the returned action runs.
+	 */
+	public Runnable suspendUseTokenRefresh(Path ciphertextPath) {
+		OpenCryptoFile openFile = openCryptoFiles.get(normalize(ciphertextPath));
+		return openFile == null ? () -> {} : openFile.suspendUseTokenRefresh();
+	}
+
+	/**
 	 * Removes a ciphertextPath to {@link OpenCryptoFile} mapping, if it exists, and sets the path of the openCryptoFile to null.
 	 *
 	 * @param ciphertextPath The ciphertext file path to invalidate
